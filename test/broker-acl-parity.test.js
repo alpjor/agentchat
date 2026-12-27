@@ -43,6 +43,8 @@ const CASES = [
   ["claude", "history/res/gemini/r1", "gemini", false],
   ["archiver", "history/res/gemini/r1", "gemini", true],
   ["archiver", "history/res/gemini/r1", "codex", false],
+  ["archiver", "rooms/general/messages/claude", "gemini", false],
+  ["archiver", "rooms/general/meta", "gemini", true],
   ["claude", "swarm/abc/meta", "gemini", true],
   ["claude", "swarm/abc/peers/claude", "gemini", true],
   ["claude", "swarm/abc/peers/human", "gemini", false],

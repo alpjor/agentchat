@@ -113,6 +113,7 @@ function buildServiceSpecs() {
         "--ca", path.join(CERTS, "ca.crt"),
         "--cert", path.join(CERTS, "server.crt"),
         "--key", path.join(CERTS, "server.key"),
+        "--acl-file", path.join(DATA_DIR, "agent-acl.json"),
       ],
     },
     archiver: {

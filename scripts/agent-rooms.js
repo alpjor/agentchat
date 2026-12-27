@@ -17,6 +17,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { renderMosquittoAcl } from "../src/broker/mosquitto-acl.js";
 import { sanitizeSegment } from "../src/protocol.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -45,13 +46,34 @@ function usage() {
   console.error("  node scripts/agent-rooms.js revoke <agent> <room> [room2 ...]");
   console.error("  node scripts/agent-rooms.js public-enable <agent>");
   console.error("  node scripts/agent-rooms.js public-disable <agent>");
+  console.error(
+    "  node scripts/agent-rooms.js sync-mosquitto-acl [--config <file>] [--rooms <r1,r2>] [--out <acl.conf>]"
+  );
   process.exit(1);
+}
+
+function getFlagValue(argv, name) {
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === name && argv[i + 1]) return argv[i + 1];
+    if (argv[i].startsWith(`${name}=`)) return argv[i].slice(name.length + 1);
+  }
+  return null;
 }
 
 const rawArgs = process.argv.slice(2);
 const cmd = rawArgs[0];
 const flagPublic = rawArgs.includes("--public");
-const positional = rawArgs.slice(1).filter((a) => !a.startsWith("--"));
+const valueFlags = new Set(["--config", "--out", "--rooms", "--agents", "--prefix"]);
+const positional = [];
+for (let i = 1; i < rawArgs.length; i++) {
+  const a = rawArgs[i];
+  if (valueFlags.has(a)) {
+    i++;
+    continue;
+  }
+  if (a.startsWith("--")) continue;
+  positional.push(a);
+}
 const [rawAgent, ...rawRooms] = positional;
 
 if (!cmd) usage();
@@ -65,6 +87,62 @@ if (cmd === "list") {
     console.log(JSON.stringify({ agent, policy: entry || "unrestricted" }, null, 2));
   } else {
     console.log(JSON.stringify(acl, null, 2));
+  }
+  process.exit(0);
+}
+
+if (cmd === "sync-mosquitto-acl") {
+  const cfgPathRaw = getFlagValue(rawArgs, "--config") || process.env.AGENTCHAT_CONFIG || "";
+  let cfg = {};
+  if (cfgPathRaw && fs.existsSync(path.resolve(cfgPathRaw))) {
+    cfg = JSON.parse(fs.readFileSync(path.resolve(cfgPathRaw), "utf8"));
+  } else {
+    for (const candidate of ["config.local.json", "examples/agentchat.config.json"]) {
+      const p = path.join(ROOT, candidate);
+      if (fs.existsSync(p)) {
+        cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+        break;
+      }
+    }
+  }
+  const agents = Object.keys(cfg.agents || {});
+  const extraAgents = getFlagValue(rawArgs, "--agents");
+  if (extraAgents) agents.push(...extraAgents.split(",").map((s) => s.trim()).filter(Boolean));
+  const rooms = Array.isArray(cfg.defaultRooms) ? [...cfg.defaultRooms] : ["general"];
+  const extraRooms = getFlagValue(rawArgs, "--rooms");
+  if (extraRooms) rooms.push(...extraRooms.split(",").map((s) => s.trim()).filter(Boolean));
+  const roomsDir = path.join(path.dirname(ACL_FILE), "rooms");
+  if (fs.existsSync(roomsDir)) {
+    for (const f of fs.readdirSync(roomsDir)) {
+      if (f.endsWith(".jsonl") && !f.endsWith(".reactions.jsonl")) {
+        rooms.push(f.slice(0, -".jsonl".length));
+      }
+    }
+  }
+  const prefix = getFlagValue(rawArgs, "--prefix") || cfg.topicPrefix || "agentchat/v1";
+  const rendered = renderMosquittoAcl(acl, { agents, rooms, prefix });
+  const outPath = getFlagValue(rawArgs, "--out");
+  if (outPath) {
+    const resolvedOut = path.resolve(outPath);
+    fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });
+    const tmp = `${resolvedOut}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, rendered.content, { mode: 0o644 });
+    fs.renameSync(tmp, resolvedOut);
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          out: resolvedOut,
+          agents: rendered.agents.length,
+          rooms: rendered.rooms.length,
+          warnings: rendered.warnings,
+        },
+        null,
+        2
+      )
+    );
+  } else {
+    process.stdout.write(rendered.content);
   }
   process.exit(0);
 }

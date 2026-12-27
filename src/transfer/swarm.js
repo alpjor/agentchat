@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
+import dns from "node:dns/promises";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { DEFAULT_TOPIC_PREFIX, makeTopics, parseTopic } from "../protocol.js";
@@ -10,6 +12,83 @@ const LARGE_FILE_THRESHOLD_BYTES = 64 * 1024 * 1024; // 64 MiB
 const LARGE_FILE_MIN_PIECE_BYTES = 1024 * 1024; // 1 MiB pieces for large files
 const MIN_PIECE_BYTES = 1024;
 const MAX_MANIFEST_PIECES = 262_144; // 256 GiB at 1 MiB pieces
+const BLOCKED_SWARM_HOSTNAMES = new Set([
+  "metadata.google.internal",
+  "metadata",
+  "instance-data",
+  "instance-data.ec2.internal",
+]);
+
+function isBlockedSwarmIp(rawIp) {
+  const ip = String(rawIp || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!ip) return true;
+  if (ip.startsWith("::ffff:")) {
+    return isBlockedSwarmIp(ip.slice("::ffff:".length));
+  }
+  const v = net.isIP(ip);
+  if (v === 4) {
+    const parts = ip.split(".").map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0) return true; // 0.0.0.0/8 unspecified
+    if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / cloud IMDS
+    if (a >= 224) return true; // multicast (224.0.0.0/4) & reserved/broadcast (240.0.0.0/4)
+    return false;
+  }
+  if (v === 6) {
+    if (ip === "::" || ip === "0:0:0:0:0:0:0:0") return true; // unspecified
+    if (/^fe[89ab][0-9a-f]:/i.test(ip)) return true; // fe80::/10 link-local
+    if (ip.startsWith("ff")) return true; // ff00::/8 multicast
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Validate a peer-announced HTTP(S) target before fetching swarm pieces to prevent SSRF
+ * (e.g. cloud metadata 169.254.169.254, non-HTTP schemes, authority injection, or link-local targets).
+ */
+export async function validateSwarmPeerTarget(peer) {
+  const proto = String(peer?.proto || "http").trim().toLowerCase();
+  if (proto !== "http" && proto !== "https") {
+    throw new Error(`Rejected swarm peer protocol "${proto}"`);
+  }
+  const rawHost = String(peer?.host || "").trim();
+  const host = rawHost.replace(/^\[|\]$/g, "");
+  if (!host || /[\s/@?#\\]/.test(host) || /[\x00-\x1f\x7f]/.test(host)) {
+    throw new Error(`Rejected invalid swarm peer host "${rawHost}"`);
+  }
+  const port = Number(peer?.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Rejected invalid swarm peer port "${peer?.port}"`);
+  }
+  const lowerHost = host.toLowerCase();
+  if (BLOCKED_SWARM_HOSTNAMES.has(lowerHost)) {
+    throw new Error(`Rejected blocked swarm peer hostname "${host}"`);
+  }
+  if (net.isIP(host)) {
+    if (isBlockedSwarmIp(host)) {
+      throw new Error(`Rejected blocked swarm peer IP "${host}"`);
+    }
+  } else {
+    let records;
+    try {
+      records = await dns.lookup(host, { all: true });
+    } catch (err) {
+      throw new Error(`Could not resolve swarm peer host "${host}": ${err.message}`);
+    }
+    if (!Array.isArray(records) || records.length === 0) {
+      throw new Error(`Swarm peer host "${host}" resolved to no addresses`);
+    }
+    for (const rec of records) {
+      if (isBlockedSwarmIp(rec.address)) {
+        throw new Error(`Rejected swarm peer host "${host}" resolving to blocked IP "${rec.address}"`);
+      }
+    }
+  }
+  const formattedHost = net.isIP(host) === 6 ? `[${host}]` : host;
+  return { proto, host: formattedHost, port };
+}
 
 const MIME_BY_EXT = {
   ".png": "image/png",
@@ -986,10 +1065,17 @@ export class LocalSwarm extends EventEmitter {
   }
 
   async _fetchPieceFromPeer(peer, infohash, pieceIndex) {
-    const url = `${peer.proto || "http"}://${peer.host}:${peer.port}/swarm/${infohash}/piece/${pieceIndex}`;
+    if (typeof infohash !== "string" || !/^[a-f0-9]{40}$/.test(infohash)) {
+      throw new Error(`Invalid swarm infohash "${infohash}"`);
+    }
+    if (!Number.isInteger(pieceIndex) || pieceIndex < 0) {
+      throw new Error(`Invalid swarm piece index "${pieceIndex}"`);
+    }
+    const { proto, host, port } = await validateSwarmPeerTarget(peer);
+    const url = `${proto}://${host}:${port}/swarm/${infohash}/piece/${pieceIndex}`;
     const headers = {};
     if (this.token) headers["X-Swarm-Token"] = this.token;
-    const res = await fetch(url, { headers, signal: AbortSignal.timeout(15_000) });
+    const res = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(15_000) });
     if (!res.ok) {
       throw new Error(`Peer ${peer.agent} returned HTTP ${res.status} for piece ${pieceIndex}`);
     }

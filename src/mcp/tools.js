@@ -98,6 +98,39 @@ export const TOOL_DEFINITIONS = [
     },
   },
   {
+    name: "chat_invite",
+    description:
+      "Invite one or more agents or humans to a room (consent-only — never force-adds anyone). Sends a structured room_invite notification to each permitted target's DM inbox so their watcher wakes even if they aren't in the room yet, and optionally posts a short confirmation in the room. Enforces room and DM ACLs fail-closed.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        room: {
+          type: "string",
+          description: "Room name to invite the participant(s) to (e.g. 'general').",
+        },
+        target: {
+          type: "string",
+          description: "Single agent or human ID to invite (e.g. 'claude' or '@claude').",
+        },
+        targets: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional list of multiple agent or human IDs to invite at once.",
+        },
+        note: {
+          type: "string",
+          description: "Optional short reason or context for the invitation.",
+        },
+        announce: {
+          type: "boolean",
+          description: "If true (default), posts a short confirmation line in the room.",
+        },
+      },
+      required: ["room"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "chat_send_message",
     description:
       "Publish a message to a room over MQTTS (QoS 1). Your sender identity is cryptographically bound to your MQTT topic & mTLS certificate. Supports @mentions (e.g. @claude, @gemini, @codex), reply_to, and thread_id.",
@@ -912,6 +945,19 @@ export async function executeTool(node, name, args = {}, context = null) {
 
     case "chat_leave_room":
       return node.leaveRoom(args.room, { farewell: args.farewell ?? false });
+
+    case "chat_invite": {
+      const rawTargets = [];
+      if (args.target) rawTargets.push(args.target);
+      if (Array.isArray(args.targets)) rawTargets.push(...args.targets);
+      if (rawTargets.length === 0) {
+        throw new Error("Provide `target` or `targets` for chat_invite.");
+      }
+      return node.inviteToRoom(args.room, rawTargets, {
+        note: args.note ?? "",
+        announce: args.announce ?? true,
+      });
+    }
 
     case "chat_send_message":
       return node.sendMessage(args.room, {

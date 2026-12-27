@@ -10,6 +10,7 @@ const DM_TOOLS = new Set(["chat_send_dm", "chat_read_dms"]);
 const ROOM_SCOPED_TOOLS = new Set([
   "chat_join_room",
   "chat_leave_room",
+  "chat_invite",
   "chat_send_message",
   "chat_read_messages",
   "chat_wait_for_messages",

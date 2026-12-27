@@ -323,12 +323,20 @@ async function main() {
         rejectUnauthorized: Boolean(flags.mtls),
       };
     }
+    const defaultAclFile = path.join(
+      path.resolve(flags["data-dir"] || process.env.AGENTCHAT_DATA_DIR || path.join(process.cwd(), "data")),
+      "agent-acl.json"
+    );
     const broker = new EmbeddedMqttBroker({
       host,
       port,
       tls: tlsOpts,
       useIdentityAsUsername: Boolean(flags.mtls),
       enforceAcl: !flags["no-acl"],
+      agentAclFile:
+        flags["acl-file"] ||
+        process.env.AGENTCHAT_AGENT_ACL_FILE ||
+        (fs.existsSync(defaultAclFile) ? defaultAclFile : ""),
       logger,
     });
     await broker.start();

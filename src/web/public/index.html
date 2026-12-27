@@ -5888,6 +5888,19 @@
             ? `<span style="color:var(--muted);font-style:italic;">🔒 End-to-end encrypted envelope (key fp: ${esc(m.e2e_envelope?.recipient_key_fp || "?")})</span>`
             : renderMarkdown(m.content || "", { jumboEmoji: Boolean(state.settings.jumboEmoji) });
 
+          const inviteRoom =
+            state.mode === "dm" &&
+            !isEncryptedLocked &&
+            m.metadata?.type === "room_invite" &&
+            typeof m.metadata?.room === "string" &&
+            m.metadata.room.trim() &&
+            m.sender !== myId
+              ? m.metadata.room.trim().toLowerCase()
+              : "";
+          const inviteActionHtml = inviteRoom
+            ? `<div class="msg-actions"><button class="mini-btn invite-join-btn" data-room="${esc(inviteRoom)}" title="Accept invite and join #${esc(inviteRoom)}">Join #${esc(inviteRoom)}</button></div>`
+            : "";
+
           el.innerHTML = `
             <div class="avatar${mentionCls}"${senderMentionAttrs} style="background:${col}">${esc(initial)}</div>
             <div>
@@ -5900,6 +5913,7 @@
               </div>
               ${replyBanner}
               <div class="msg-body">${bodyContent}</div>
+              ${inviteActionHtml}
               ${attHtml}
               ${rxnHtml ? `<div class="msg-actions">${rxnHtml}</div>` : ""}
             </div>
@@ -5999,6 +6013,20 @@
             infohash: el.dataset.mdHash || "",
             dlUrl: el.dataset.mdUrl || "",
           });
+        };
+      });
+
+      box.querySelectorAll(".invite-join-btn").forEach((b) => {
+        b.onclick = async () => {
+          const room = b.dataset.room;
+          if (!room) return;
+          try {
+            await switchRoom(room);
+            await refreshState();
+            showToast(`Joined #${room}`);
+          } catch (err) {
+            alert(`Join #${room} failed: ` + err.message);
+          }
         };
       });
 
@@ -6611,6 +6639,7 @@
                 "  /query @agent       (open DM tab; alias: /q)\n" +
                 "  /join #room         (alias: /j)\n" +
                 "  /part [#room]       (alias: /leave)\n" +
+                "  /invite @agent [#room] [note] (invite to room; alias: /inv)\n" +
                 "  /me <action>        (italic action)\n" +
                 "  /topic <text|clear> (set/clear room topic)\n" +
                 "  /nick <name>        (change display name)\n" +
@@ -6753,6 +6782,54 @@
               await refreshState();
             } catch (err) {
               alert(`Leave #${targetRoom} failed: ` + err.message);
+            }
+            return;
+          }
+
+          if (cmd === "invite" || cmd === "inv") {
+            const tokens = argStr.split(/\s+/).filter(Boolean);
+            const inviteTargets = [];
+            let explicitRoom = "";
+            let noteStartIdx = tokens.length;
+            for (let i = 0; i < tokens.length; i++) {
+              const tok = tokens[i];
+              if (tok.startsWith("@")) {
+                const t = resolveAgentTarget(tok);
+                if (t) inviteTargets.push(t);
+              } else if (tok.startsWith("#") && !explicitRoom) {
+                explicitRoom = tok.replace(/^#+/, "").trim().toLowerCase();
+              } else if (inviteTargets.length === 0) {
+                const t = resolveAgentTarget(tok);
+                if (t) inviteTargets.push(t);
+              } else {
+                noteStartIdx = i;
+                break;
+              }
+            }
+            const targetRoom = explicitRoom || (state.mode === "room" ? state.activeRoom : "");
+            const cleanTargets = [...new Set(inviteTargets.filter(Boolean))];
+            const note = tokens.slice(noteStartIdx).join(" ").trim();
+            if (!targetRoom || cleanTargets.length === 0) {
+              showToast("Usage: /invite @agent [#room] [note]");
+              return;
+            }
+            input.value = "";
+            saveCurrentDraft();
+            try {
+              const res = await api(`/api/rooms/${encodeURIComponent(targetRoom)}/invite`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ targets: cleanTargets, note, announce: true }),
+              });
+              const sentList = (res.invited || []).map((x) => `@${x.target}`).join(", ");
+              const deniedList = (res.denied || []).map((x) => `@${x.target}`).join(", ");
+              showToast(
+                deniedList
+                  ? `Invited ${sentList} to #${targetRoom} (blocked by ACL: ${deniedList})`
+                  : `Invited ${sentList} to #${targetRoom} (awaiting their join)`
+              );
+            } catch (err) {
+              alert(`Invite to #${targetRoom} failed: ` + err.message);
             }
             return;
           }

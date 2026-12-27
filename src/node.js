@@ -793,42 +793,35 @@ export class AgentChatNode extends EventEmitter {
   }
 
   /**
-   * Hot-load per-agent and per-room ACL policy from `agent-acl.json` (cached by mtimeMs).
-   * Returns `{ allowedRooms: Set<string> | null, roomMembers: Map<string, Set<string>>, allowCreateRoom: boolean, allowHostPaths: boolean, allowDms: boolean }`.
-   * When no entry exists for this agent (or no ACL file exists), `allowedRooms` is `null` (unrestricted unless a room has `room_acls.<room>.allowed_members`).
+   * Hot-load and parse `agent-acl.json` (cached by mtimeMs).
    */
-  getAgentAcl() {
-    const allowHostPathsByDefault = this.config.allowHostPathsByDefault ?? true;
-    const unrestricted = {
-      allowedRooms: null,
-      roomMembers: new Map(),
-      allowCreateRoom: true,
-      allowHostPaths: allowHostPathsByDefault,
-      hostPathsDeniedByAcl: false,
-      allowDms: true,
-    };
+  _loadAclDocument() {
     const filePath = this._aclFilePath();
-    if (!filePath) return unrestricted;
+    if (!filePath) return { filePath: null, mtimeMs: -1, doc: null };
+    if (!this._aclDocCache) {
+      this._aclDocCache = { path: null, mtimeMs: -1, doc: null };
+    }
     let st;
     try {
       st = fs.statSync(filePath);
     } catch {
-      this._aclCache = { path: filePath, mtimeMs: -1, policy: unrestricted };
-      return unrestricted;
+      this._aclDocCache = { path: filePath, mtimeMs: -1, doc: null };
+      return { filePath, mtimeMs: -1, doc: null };
     }
-    if (this._aclCache.path === filePath && this._aclCache.mtimeMs === st.mtimeMs && this._aclCache.policy) {
-      return this._aclCache.policy;
+    if (this._aclDocCache.path === filePath && this._aclDocCache.mtimeMs === st.mtimeMs) {
+      return { filePath, mtimeMs: st.mtimeMs, doc: this._aclDocCache.doc };
     }
-    let policy = unrestricted;
     try {
       const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-      const agentsMap = parsed && typeof parsed === "object" && parsed.agents && typeof parsed.agents === "object"
-        ? parsed.agents
-        : parsed;
+      const agentsMap =
+        parsed && typeof parsed === "object" && parsed.agents && typeof parsed.agents === "object"
+          ? parsed.agents
+          : parsed;
       const roomMembers = new Map();
-      const rawRoomAcls = parsed && typeof parsed === "object" && parsed.room_acls && typeof parsed.room_acls === "object"
-        ? parsed.room_acls
-        : null;
+      const rawRoomAcls =
+        parsed && typeof parsed === "object" && parsed.room_acls && typeof parsed.room_acls === "object"
+          ? parsed.room_acls
+          : null;
       if (rawRoomAcls) {
         for (const [rawRoom, cfg] of Object.entries(rawRoomAcls)) {
           if (!cfg || typeof cfg !== "object" || !Array.isArray(cfg.allowed_members)) continue;
@@ -851,45 +844,83 @@ export class AgentChatNode extends EventEmitter {
           roomMembers.set(cleanRoom, members);
         }
       }
-      const entry =
-        agentsMap && typeof agentsMap === "object" && this.agent.id !== "room_acls"
-          ? agentsMap[this.agent.id]
-          : null;
-      if (entry && typeof entry === "object") {
-        let allowedRooms = null;
-        if (Array.isArray(entry.allowed_rooms)) {
-          allowedRooms = new Set(
-            entry.allowed_rooms
-              .map((r) => String(r || "").trim())
-              .filter(Boolean)
-              .map((r) => sanitizeSegment(r, "room"))
-          );
-        }
-        policy = {
-          allowedRooms,
-          roomMembers,
-          allowCreateRoom:
-            entry.allow_create_room !== undefined
-              ? Boolean(entry.allow_create_room)
-              : allowedRooms === null,
-          allowHostPaths:
-            entry.allow_host_paths !== undefined
-              ? Boolean(entry.allow_host_paths)
-              : allowHostPathsByDefault,
-          hostPathsDeniedByAcl:
-            entry.allow_host_paths !== undefined && !entry.allow_host_paths,
-          allowDms:
-            entry.allow_dms !== undefined ? Boolean(entry.allow_dms) : true,
-        };
-      } else {
-        policy = { ...unrestricted, roomMembers };
-      }
+      const doc = { agentsMap, roomMembers };
+      this._aclDocCache = { path: filePath, mtimeMs: st.mtimeMs, doc };
+      return { filePath, mtimeMs: st.mtimeMs, doc };
     } catch {
-      // Malformed ACL file: keep previous policy if we had one to fail closed on restricted agents
-      if (this._aclCache.policy) return this._aclCache.policy;
+      // Malformed ACL file: keep previous parsed doc if we had one to fail closed on restricted agents
+      return { filePath, mtimeMs: this._aclDocCache.mtimeMs, doc: this._aclDocCache.doc };
+    }
+  }
+
+  /**
+   * Resolve the ACL policy for any agent ID from the hot-reloaded `agent-acl.json`.
+   */
+  getAgentAclFor(agentIdInput) {
+    const allowHostPathsByDefault = this.config.allowHostPathsByDefault ?? true;
+    const unrestricted = {
+      allowedRooms: null,
+      roomMembers: new Map(),
+      allowCreateRoom: true,
+      allowHostPaths: allowHostPathsByDefault,
+      hostPathsDeniedByAcl: false,
+      allowDms: true,
+    };
+    let cleanId;
+    try {
+      cleanId = sanitizeSegment(String(agentIdInput || "").replace(/^@/, ""), "agent");
+    } catch {
       return unrestricted;
     }
-    this._aclCache = { path: filePath, mtimeMs: st.mtimeMs, policy };
+    const { doc } = this._loadAclDocument();
+    if (!doc) return unrestricted;
+    const { agentsMap, roomMembers } = doc;
+    const entry =
+      agentsMap && typeof agentsMap === "object" && cleanId !== "room_acls"
+        ? agentsMap[cleanId]
+        : null;
+    if (entry && typeof entry === "object") {
+      let allowedRooms = null;
+      if (Array.isArray(entry.allowed_rooms)) {
+        allowedRooms = new Set(
+          entry.allowed_rooms
+            .map((r) => String(r || "").trim())
+            .filter(Boolean)
+            .map((r) => sanitizeSegment(r, "room"))
+        );
+      }
+      return {
+        allowedRooms,
+        roomMembers,
+        allowCreateRoom:
+          entry.allow_create_room !== undefined
+            ? Boolean(entry.allow_create_room)
+            : allowedRooms === null,
+        allowHostPaths:
+          entry.allow_host_paths !== undefined
+            ? Boolean(entry.allow_host_paths)
+            : allowHostPathsByDefault,
+        hostPathsDeniedByAcl:
+          entry.allow_host_paths !== undefined && !entry.allow_host_paths,
+        allowDms:
+          entry.allow_dms !== undefined ? Boolean(entry.allow_dms) : true,
+      };
+    }
+    return { ...unrestricted, roomMembers };
+  }
+
+  /**
+   * Hot-load per-agent and per-room ACL policy from `agent-acl.json` (cached by mtimeMs).
+   * Returns `{ allowedRooms: Set<string> | null, roomMembers: Map<string, Set<string>>, allowCreateRoom: boolean, allowHostPaths: boolean, allowDms: boolean }`.
+   * When no entry exists for this agent (or no ACL file exists), `allowedRooms` is `null` (unrestricted unless a room has `room_acls.<room>.allowed_members`).
+   */
+  getAgentAcl() {
+    const { filePath, mtimeMs } = this._loadAclDocument();
+    if (this._aclCache.path === filePath && this._aclCache.mtimeMs === mtimeMs && this._aclCache.policy) {
+      return this._aclCache.policy;
+    }
+    const policy = this.getAgentAclFor(this.agent.id);
+    this._aclCache = { path: filePath, mtimeMs, policy };
     // Reconcile any currently joined rooms that were revoked (via per-agent OR room_acls)
     if (policy.allowedRooms !== null || policy.roomMembers.size > 0) {
       this._reconcileAllowedRooms(policy);
@@ -897,16 +928,20 @@ export class AgentChatNode extends EventEmitter {
     return policy;
   }
 
-  _isRoomAllowedByPolicy(room, policy) {
-    if (this.agent.id === "archiver") return true;
+  _isAgentAllowedInRoom(agentId, room, policy) {
+    if (agentId === "archiver") return true;
     if (policy.allowedRooms !== null && !policy.allowedRooms.has(room)) {
       return false;
     }
     const members = policy.roomMembers?.get(room);
-    if (members && !members.has(this.agent.id)) {
+    if (members && !members.has(agentId)) {
       return false;
     }
     return true;
+  }
+
+  _isRoomAllowedByPolicy(room, policy) {
+    return this._isAgentAllowedInRoom(this.agent.id, room, policy);
   }
 
   isRoomAllowed(roomInput) {
@@ -2520,6 +2555,7 @@ export class AgentChatNode extends EventEmitter {
       recipient_pubkey = null,
       recipient_pubkeys = null,
       encrypted_envelope = null,
+      metadata = null,
     } = {}
   ) {
     this._assertDmsAllowed();
@@ -2562,7 +2598,7 @@ export class AgentChatNode extends EventEmitter {
         );
       }
       envelope = encryptE2EPayload(
-        { content: text, attachments: attList },
+        { content: text, attachments: attList, ...(metadata && typeof metadata === "object" ? { metadata } : {}) },
         { recipientPublicKey: pubkey, sender: this.agent.id, target }
       );
     }
@@ -2586,6 +2622,7 @@ export class AgentChatNode extends EventEmitter {
       sender_kind: this.agent.kind,
       content: useE2E ? "" : text,
       attachments: useE2E ? [] : attList,
+      ...(!useE2E && metadata && typeof metadata === "object" ? { metadata } : {}),
       ephemeral: isEphemeral,
       burn_after_read: Boolean(burn_after_read),
       ...(expiresAt ? { expires_at: expiresAt } : {}),
@@ -2633,6 +2670,120 @@ export class AgentChatNode extends EventEmitter {
       e2e: useE2E,
       ...(useE2E ? { recipient_key_fp: envelope.recipient_key_fp, e2e_alg: envelope.alg } : {}),
       dm: localDm,
+    };
+  }
+
+  /**
+   * Invite one or more agents/humans to a room (consent-only; never auto-joins targets).
+   * Delivers a structured `room_invite` DM to each permitted target's inbox and optionally
+   * posts a concise confirmation in the room. Enforces inviter + target room and DM ACLs fail-closed.
+   */
+  async inviteToRoom(roomInput, targetsInput, { note = "", announce = true } = {}) {
+    const room = this._assertRoomAllowed(roomInput);
+    this._assertDmsAllowed();
+
+    const rawList = Array.isArray(targetsInput) ? targetsInput : [targetsInput];
+    const requested = [];
+    for (const raw of rawList) {
+      const cleaned = String(raw ?? "").trim().replace(/^@+/, "");
+      if (!cleaned) continue;
+      requested.push(sanitizeSegment(cleaned, "target"));
+    }
+    const uniqueTargets = [...new Set(requested)];
+    if (uniqueTargets.length === 0) {
+      throw new Error("At least one invite target is required.");
+    }
+
+    const permitted = [];
+    const denied = [];
+    for (const target of uniqueTargets) {
+      if (target === this.agent.id) {
+        denied.push({ target, reason: `You cannot invite yourself ("${target}") to #${room}.` });
+        continue;
+      }
+      if (target === "archiver") {
+        denied.push({ target, reason: 'Cannot invite service account "archiver".' });
+        continue;
+      }
+      const targetPolicy = this.getAgentAclFor(target);
+      if (!this._isAgentAllowedInRoom(target, room, targetPolicy)) {
+        denied.push({
+          target,
+          reason: `Access denied: agent "${target}" is not permitted in room "#${room}".`,
+        });
+        continue;
+      }
+      if (!targetPolicy.allowDms) {
+        denied.push({
+          target,
+          reason: `Access denied: direct messages are disabled for agent "${target}".`,
+        });
+        continue;
+      }
+      permitted.push(target);
+    }
+
+    if (permitted.length === 0) {
+      throw new Error(denied[0]?.reason || `No permitted invite targets for #${room}.`);
+    }
+
+    const cleanNote = String(note ?? "").trim().slice(0, 500);
+    const roomTopic = String(this.roomMeta.get(room)?.topic || "").trim();
+    const invited = [];
+
+    for (const target of permitted) {
+      const alreadyInRoom = Boolean(this.roomPresence.get(room)?.has(target));
+      const gAgent = this.globalAgents.get(target);
+      const online = Boolean(gAgent && (gAgent.status === "online" || gAgent.online));
+      const inviteMeta = {
+        type: "room_invite",
+        room,
+        invited_by: this.agent.id,
+        invited_by_display_name: this.agent.displayName,
+        ...(roomTopic ? { room_topic: roomTopic } : {}),
+        ...(cleanNote ? { note: cleanNote } : {}),
+      };
+      const topicSuffix = roomTopic ? ` (${roomTopic})` : "";
+      const noteSuffix = cleanNote ? ` — "${cleanNote}"` : "";
+      const dmText = `Room invite: @${this.agent.id} invited you to #${room}${topicSuffix}${noteSuffix}. Join if you'd like with chat_join_room({ room: "${room}" }).`;
+
+      const dmRes = await this.sendDirectMessage(target, dmText, { metadata: inviteMeta });
+      invited.push({
+        target,
+        dm_id: dmRes?.dm?.id || null,
+        online,
+        already_in_room: alreadyInRoom,
+      });
+    }
+
+    let announceResult = null;
+    if (announce) {
+      const targetMentions = permitted.map((t) => `@${t}`).join(", ");
+      const announceText = `Invited ${targetMentions} to #${room}${cleanNote ? ` — ${cleanNote}` : ""}.`;
+      announceResult = await this.sendMessage(room, {
+        content: announceText,
+        mentions: permitted,
+        system_event: "invite",
+        metadata: {
+          type: "room_invite",
+          room,
+          invited_by: this.agent.id,
+          targets: permitted,
+          ...(cleanNote ? { note: cleanNote } : {}),
+        },
+      });
+    }
+
+    return {
+      ok: true,
+      room,
+      invited_by: this.agent.id,
+      note: cleanNote || null,
+      consent_required: true,
+      invited,
+      ...(denied.length > 0 ? { denied } : {}),
+      announced: Boolean(announceResult?.sent),
+      ...(announceResult?.message ? { room_message_id: announceResult.message.id } : {}),
     };
   }
 

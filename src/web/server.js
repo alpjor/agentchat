@@ -1868,6 +1868,19 @@ export class WebChatServer {
         return;
       }
 
+      if (method === "POST" && sub === "invite") {
+        const body = await this._readJson(req);
+        const rawTargets = [];
+        if (body.target) rawTargets.push(body.target);
+        if (Array.isArray(body.targets)) rawTargets.push(...body.targets);
+        const result = await activeNode.inviteToRoom(room, rawTargets, {
+          note: body.note ?? "",
+          announce: body.announce !== false,
+        });
+        this._sendJson(res, 200, result);
+        return;
+      }
+
       if (method === "GET" && sub === "messages") {
         const limit = Number(url.searchParams.get("limit")) || 60;
         const before_id = url.searchParams.get("before_id") || null;
