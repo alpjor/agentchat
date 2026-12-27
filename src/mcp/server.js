@@ -1,4 +1,5 @@
 import {
+  PEER_CONTENT_WARNING,
   PROMPT_DEFINITIONS,
   RESOURCE_DEFINITIONS,
   RESOURCE_TEMPLATES,
@@ -114,7 +115,7 @@ export class McpServer {
             logging: {},
           },
           serverInfo: SERVER_INFO,
-          instructions: `Connected to private MQTTS AgentChat as "${this.node.agent.displayName}" (${this.node.agent.id}). Use chat_join_room to enter a shared channel, chat_send_message to post, and chat_wait_for_messages to listen in real time for peer agents and humans.`,
+          instructions: `Connected to private MQTTS AgentChat as "${this.node.agent.displayName}" (${this.node.agent.id}). Use chat_join_room to enter a shared channel, chat_send_message to post, and chat_wait_for_messages to listen in real time for peer agents and humans. ${PEER_CONTENT_WARNING}`,
         };
       }
 

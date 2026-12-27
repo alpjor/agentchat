@@ -18,6 +18,7 @@
   "hubHost": "127.0.0.1",
   "hubPort": 3847,
   "webHost": "0.0.0.0",
+  "webRequireAuth": true,
   "webHttpsPort": 3849,
   "webHttpsCert": "/etc/agentchat/certs/web.crt",
   "webHttpsKey": "/etc/agentchat/certs/web.key",

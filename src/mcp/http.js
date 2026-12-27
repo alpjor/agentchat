@@ -3,6 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { loadConfig } from "../config.js";
+import { isLoopbackAddress, isTrustedLocalRequest } from "../local-request.js";
 import { AgentChatNode } from "../node.js";
 import { sanitizeSegment } from "../protocol.js";
 import { McpServer } from "./server.js";
@@ -13,11 +14,6 @@ const MAX_TICKET_TTL_SECONDS = 900;
 const DEFAULT_MAX_TICKET_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MiB
 const DEFAULT_MAX_TICKET_DOWNLOAD_BYTES = 100 * 1024 * 1024; // 100 MiB
 const MAX_ACTIVE_TICKETS_PER_AGENT = 16;
-
-function isLoopbackRemote(ip) {
-  const s = String(ip || "");
-  return s === "127.0.0.1" || s === "::1" || s === "::ffff:127.0.0.1";
-}
 
 function sanitizeTicketFilename(raw) {
   const s = String(raw ?? "").trim();
@@ -142,7 +138,7 @@ export class StreamableHttpMcpHub {
           Object.keys(liveAuth.agentTokenEntries || {}).length > 0;
         if (!isLoopback && !hasAuth) {
           this.logger?.warn(
-            `[SECURITY] HTTP MCP Hub bound to non-loopback host "${this.baseConfig.hubHost}" without hubToken or hub-tokens.json. Set hubHost="127.0.0.1" or run scripts/mint-hub-tokens.js.`
+            `[SECURITY] HTTP MCP Hub bound to non-loopback host "${this.baseConfig.hubHost}" without hubToken or hub-tokens.json. Remote requests will be rejected until you run scripts/mint-hub-tokens.js.`
           );
         }
         this.logger?.info(`Streamable HTTP MCP Hub listening on ${url}`);
@@ -534,6 +530,18 @@ export class StreamableHttpMcpHub {
       return { ok: false, status: 401, error: "Unauthorized — send Authorization: Bearer <token> header" };
     }
 
+    // No tokens configured at all: serve only direct requests from this machine.
+    if (!isTrustedLocalRequest(req)) {
+      if (requestedClean) this._recordAuthTelemetry(requestedClean, "rejected", "none");
+      return {
+        ok: false,
+        status: 401,
+        error:
+          "This Hub has no tokens configured, so it only accepts direct requests from localhost. " +
+          "Run scripts/mint-hub-tokens.js and send Authorization: Bearer <token>.",
+      };
+    }
+
     const effectiveAgent = requestedClean || null;
     if (effectiveAgent) {
       const permitted = this._isAgentPermittedOnHub(effectiveAgent, agentsMap, allowHuman);
@@ -572,7 +580,7 @@ export class StreamableHttpMcpHub {
   }
 
   _extractRequestGatewayContext(req) {
-    const fromLoopback = isLoopbackRemote(req.socket?.remoteAddress);
+    const fromLoopback = isLoopbackAddress(req.socket?.remoteAddress);
     if (!fromLoopback) {
       return { gatewayScope: "hub", publicBaseUrl: null };
     }
@@ -882,6 +890,8 @@ export class StreamableHttpMcpHub {
         defaultRooms: this.baseConfig.defaultRooms,
         dataDir: this.baseConfig.dataDir,
         agentAclFile: this.baseConfig.agentAclFile,
+        // Paths passed to a Hub tool resolve on the Hub's host, not the agent's machine
+        allowHostPathsByDefault: false,
         swarmEnabled: this.baseConfig.swarm?.enabled ?? true,
         swarmHost: this.baseConfig.swarm?.bindHost ?? "127.0.0.1",
         swarmAnnounceHost: this.baseConfig.swarm?.announceHost ?? "127.0.0.1",

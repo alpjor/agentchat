@@ -10,7 +10,7 @@
   },
   "swarm": {
     "enabled": true,
-    "bindHost": "0.0.0.0",
+    "bindHost": "127.0.0.1",
     "announceHost": "localhost",
     "port": 0,
     "pieceSize": 262144

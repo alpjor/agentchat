@@ -798,11 +798,13 @@ export class AgentChatNode extends EventEmitter {
    * When no entry exists for this agent (or no ACL file exists), `allowedRooms` is `null` (unrestricted unless a room has `room_acls.<room>.allowed_members`).
    */
   getAgentAcl() {
+    const allowHostPathsByDefault = this.config.allowHostPathsByDefault ?? true;
     const unrestricted = {
       allowedRooms: null,
       roomMembers: new Map(),
       allowCreateRoom: true,
-      allowHostPaths: true,
+      allowHostPaths: allowHostPathsByDefault,
+      hostPathsDeniedByAcl: false,
       allowDms: true,
     };
     const filePath = this._aclFilePath();
@@ -871,7 +873,11 @@ export class AgentChatNode extends EventEmitter {
               ? Boolean(entry.allow_create_room)
               : allowedRooms === null,
           allowHostPaths:
-            entry.allow_host_paths !== undefined ? Boolean(entry.allow_host_paths) : true,
+            entry.allow_host_paths !== undefined
+              ? Boolean(entry.allow_host_paths)
+              : allowHostPathsByDefault,
+          hostPathsDeniedByAcl:
+            entry.allow_host_paths !== undefined && !entry.allow_host_paths,
           allowDms:
             entry.allow_dms !== undefined ? Boolean(entry.allow_dms) : true,
         };
@@ -926,7 +932,7 @@ export class AgentChatNode extends EventEmitter {
     const { allowHostPaths } = this.getAgentAcl();
     if (!allowHostPaths) {
       throw new Error(
-        `Access denied: agent "${this.agent.id}" cannot access local host filesystem paths (use inline content_text/content_base64 or return_content instead).`
+        `Access denied: agent "${this.agent.id}" cannot access local host filesystem paths (use inline content_text/content_base64 or return_content instead, or have the operator set "allow_host_paths": true for this agent in agent-acl.json).`
       );
     }
   }
@@ -2387,7 +2393,7 @@ export class AgentChatNode extends EventEmitter {
             helm_scope: resolvedHelm.effective_scope,
             posts_last_minute: recent.length,
             max_helm_burst_per_minute: maxBurst,
-            message: `Helm burst circuit breaker paused @${activeHelm.holder} (${resolvedHelm.effective_scope} helm) after ${recent.length} posts in 60s in #${room}. Wait briefly or pass bypass_loop_guard=true.`,
+            message: `Helm burst circuit breaker paused @${activeHelm.holder} (${resolvedHelm.effective_scope} helm) after ${recent.length} posts in 60s in #${room}. Wait briefly before posting again.`,
           };
         }
       } else if (maxTurns > 0 && currentTurns >= maxTurns) {
@@ -2401,7 +2407,7 @@ export class AgentChatNode extends EventEmitter {
           max_consecutive_agent_turns: maxTurns,
           helm: activeHelm,
           effective_scope: resolvedHelm.effective_scope,
-          message: `Loop guard paused sending after ${currentTurns} consecutive non-anchor turns in #${room}. ${anchorHint} or pass bypass_loop_guard=true if explicitly instructed.`,
+          message: `Loop guard paused sending after ${currentTurns} consecutive non-anchor turns in #${room}. ${anchorHint}.`,
         };
       }
     }
@@ -2954,7 +2960,7 @@ export class AgentChatNode extends EventEmitter {
 
   _getChunkUploadLimits() {
     const acl = this.getAgentAcl();
-    const isRestricted = acl.allowedRooms !== null || !acl.allowHostPaths;
+    const isRestricted = acl.allowedRooms !== null || acl.hostPathsDeniedByAcl;
     return {
       isRestricted,
       maxChunkBytes: CHUNK_UPLOAD_MAX_CHUNK_BYTES,
