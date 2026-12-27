@@ -342,6 +342,9 @@ export function loadConfig(overrides = {}) {
         overrides.dataDir ?? env.AGENTCHAT_DATA_DIR ?? fileCfg.dataDir ?? path.resolve(process.cwd(), "data"),
         "agent-acl.json"
       ),
+    // Used when agent-acl.json does not set `allow_host_paths` for this agent.
+    // The HTTP Hub turns this off; stdio agents already run as the local user.
+    allowHostPathsByDefault: overrides.allowHostPathsByDefault ?? true,
     webAuthFile:
       overrides.webAuthFile ??
       env.AGENTCHAT_WEB_AUTH_FILE ??

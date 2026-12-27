@@ -141,7 +141,9 @@ export function loadOrCreateAgentE2EKeypair(keysDir, agentId) {
 
 /**
  * Encrypt an arbitrary JSON-serializable payload to a recipient's X25519 public key
- * with per-message ephemeral ECDH (forward secrecy) + HKDF-SHA256 + AES-256-GCM.
+ * with per-message ephemeral-static ECDH + HKDF-SHA256 + AES-256-GCM.
+ * Sender keys are discarded, but the recipient key is long-lived: anyone who obtains it
+ * can decrypt previously captured messages.
  */
 export function encryptE2EPayload(payload, { recipientPublicKey, sender, target }) {
   const recipient = parseX25519PublicKey(recipientPublicKey);

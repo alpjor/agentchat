@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
+import { isTrustedLocalRequest } from "../local-request.js";
 import { guessMimeType } from "../transfer/swarm.js";
 import { parseCookies, SESSION_COOKIE_NAME, WebAuthManager } from "./auth.js";
 
@@ -1363,6 +1364,21 @@ export class WebChatServer {
     const cookies = parseCookies(req.headers.cookie);
     const rawCookieToken = cookies.get(SESSION_COOKIE_NAME) || "";
     const session = authEnabled ? this.auth.verifySessionToken(rawCookieToken) : null;
+
+    // Without a login every visitor acts as the operator, so serve only this machine.
+    if (!authEnabled && !isTrustedLocalRequest(req)) {
+      this._sendJson(
+        res,
+        403,
+        {
+          error:
+            "Web UI login is not configured, so only direct localhost access is allowed. " +
+            "Create a login on the server with: node scripts/web-auth.js adduser <username>",
+        },
+        this._securityHeaders(req)
+      );
+      return;
+    }
 
     if (isMutating) {
       this._assertSameOriginAndCsrf(req, {

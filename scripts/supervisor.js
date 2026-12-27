@@ -18,6 +18,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isLoopbackHostname } from "../src/local-request.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -99,6 +100,8 @@ function resolveWebTls() {
 }
 
 function buildServiceSpecs() {
+  // Agents on other machines cannot use a loopback announce host, so do not listen for them.
+  const meshBindHost = isLoopbackHostname(OPTS.announceHost) ? "127.0.0.1" : "0.0.0.0";
   const webTls = resolveWebTls();
   const webHttpArgs = OPTS.enableHttp ? ["--port", String(OPTS.httpPort)] : ["--no-http"];
   return {
@@ -106,7 +109,7 @@ function buildServiceSpecs() {
       name: "broker",
       args: [
         BIN, "dev-broker",
-        "--host", "0.0.0.0", "--port", "8883", "--mtls",
+        "--host", meshBindHost, "--port", "8883", "--mtls",
         "--ca", path.join(CERTS, "ca.crt"),
         "--cert", path.join(CERTS, "server.crt"),
         "--key", path.join(CERTS, "server.key"),
@@ -121,7 +124,7 @@ function buildServiceSpecs() {
         "--cert", path.join(CERTS, "archiver.crt"),
         "--key", path.join(CERTS, "archiver.key"),
         "--data-dir", DATA_DIR,
-        "--swarm-host", "0.0.0.0",
+        "--swarm-host", meshBindHost,
         "--swarm-announce", OPTS.announceHost,
         "--swarm-port", "3890",
       ],

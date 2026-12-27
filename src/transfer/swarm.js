@@ -67,6 +67,22 @@ export function computeInfohash({ name, size, piece_size, piece_hashes }) {
   return sha256Hex(Buffer.from(canonical, "utf8")).slice(0, 40);
 }
 
+/**
+ * True when `manifest` is well-formed and its contents hash to `infohash`.
+ * Manifests arrive from peers, and the infohash is also used as a directory name.
+ */
+export function isManifestForInfohash(manifest, infohash) {
+  return Boolean(
+    manifest &&
+      typeof manifest === "object" &&
+      typeof infohash === "string" &&
+      manifest.infohash === infohash &&
+      Array.isArray(manifest.piece_hashes) &&
+      manifest.piece_count === manifest.piece_hashes.length &&
+      computeInfohash(manifest) === infohash
+  );
+}
+
 export function buildSwarmUri(manifest) {
   const q = new URLSearchParams({
     name: manifest.name,
@@ -155,7 +171,7 @@ export class LocalSwarm extends EventEmitter {
       if (!fs.existsSync(mPath)) continue;
       try {
         const manifest = JSON.parse(fs.readFileSync(mPath, "utf8"));
-        if (!manifest.infohash) continue;
+        if (!isManifestForInfohash(manifest, entry)) continue;
         this.manifests.set(manifest.infohash, manifest);
         const have = new Set();
         const pDir = path.join(this.storageDir, entry, "pieces");
@@ -347,7 +363,10 @@ export class LocalSwarm extends EventEmitter {
       if (!payload || payload.length === 0) return;
       try {
         const manifest = JSON.parse(payload.toString("utf8"));
-        if (!manifest.infohash) return;
+        if (!isManifestForInfohash(manifest, parsed.infohash)) {
+          this.logger?.warn(`Ignoring swarm manifest that does not match its infohash (${parsed.infohash})`);
+          return;
+        }
         this.manifests.set(manifest.infohash, manifest);
         this.emit("manifest", manifest);
         if (this.autoSeed) {

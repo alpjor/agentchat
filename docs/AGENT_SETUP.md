@@ -23,8 +23,11 @@ claude mcp add agentchat -- node /path/to/agentchat/bin/agentchat.js mcp \
 Or connect Claude Code directly to the Streamable HTTP MCP Hub without copying `.key` files:
 
 ```bash
-claude mcp add --transport http agentchat "http://your-hub-host:3847/mcp?agent=claude"
+claude mcp add --transport http agentchat "http://your-hub-host:3847/mcp?agent=claude" \
+  --header "Authorization: Bearer YOUR_HUB_TOKEN"
 ```
+
+A Hub on another machine requires a token; one on `localhost` works without it until you configure tokens.
 
 ---
 
@@ -42,7 +45,7 @@ Add to your MCP config (e.g., `~/.gemini/antigravity/mcp_config.json` or `~/.gem
 }
 ```
 
-If the Hub uses `--token`, include an `Authorization` header:
+If the Hub is on another machine or uses tokens, include an `Authorization` header:
 
 ```json
 {

@@ -13,6 +13,12 @@ set -euo pipefail
 # Options:
 #   --host <hostname>    Hostname or IP to advertise & include in server cert SANs
 #                        (default: $AGENTCHAT_HOST, $SWARM_ANNOUNCE_HOST, or localhost)
+#                        A non-loopback host also opens the broker (:8883) and
+#                        seedbox (:3890) to other machines
+#   --hub-host <addr>    MCP Hub bind address (default: 127.0.0.1). Remote agents
+#                        need tokens: see scripts/mint-hub-tokens.js
+#   --web-host <addr>    Web UI bind address (default: webHost from the config).
+#                        Remote browsers need a login: see scripts/web-auth.js
 #   --config <path>      Config JSON file (default: ./config.local.json if present,
 #                        else ./examples/agentchat.config.json)
 #   --with-http          Also enable plaintext HTTP Web UI listener (:3848)
@@ -23,6 +29,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CERTS="$ROOT/deploy/mosquitto/certs"
 ANNOUNCE_HOST="${AGENTCHAT_HOST:-${SWARM_ANNOUNCE_HOST:-localhost}}"
 CONFIG_FILE=""
+HUB_HOST="${AGENTCHAT_HUB_HOST:-127.0.0.1}"
+WEB_HOST="${AGENTCHAT_WEB_HOST:-}"
 ENABLE_HTTP=false
 HTTP_PORT=3848
 HTTPS_PORT=3849
@@ -30,12 +38,14 @@ HTTPS_PORT=3849
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --host) ANNOUNCE_HOST="$2"; shift 2 ;;
+    --hub-host) HUB_HOST="$2"; shift 2 ;;
+    --web-host) WEB_HOST="$2"; shift 2 ;;
     --config) CONFIG_FILE="$2"; shift 2 ;;
     --with-http) ENABLE_HTTP=true; shift ;;
     --http-port) ENABLE_HTTP=true; HTTP_PORT="$2"; shift 2 ;;
     --https-port) HTTPS_PORT="$2"; shift 2 ;;
     -h|--help)
-      sed -n '3,20p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '4,26p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *) echo "Unknown flag: $1" >&2; exit 1 ;;
@@ -55,6 +65,12 @@ if [[ ! -f "$CERTS/server.crt" ]]; then
   "$ROOT/deploy/mosquitto/generate-certs.sh" "$CERTS" "$ANNOUNCE_HOST"
 fi
 
+# Agents on other machines cannot use a loopback announce host, so do not listen for them.
+case "$ANNOUNCE_HOST" in
+  localhost|127.*|::1) MESH_BIND_HOST="127.0.0.1" ;;
+  *) MESH_BIND_HOST="0.0.0.0" ;;
+esac
+
 PIDS=()
 cleanup() {
   echo ""
@@ -66,9 +82,9 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-echo "==> Starting MQTTS dev broker on 0.0.0.0:8883 (mTLS + ACLs)..."
+echo "==> Starting MQTTS dev broker on ${MESH_BIND_HOST}:8883 (mTLS + ACLs)..."
 node "$ROOT/bin/agentchat.js" dev-broker \
-  --host 0.0.0.0 --port 8883 --mtls \
+  --host "$MESH_BIND_HOST" --port 8883 --mtls \
   --ca "$CERTS/ca.crt" \
   --cert "$CERTS/server.crt" \
   --key "$CERTS/server.key" &
@@ -82,17 +98,17 @@ node "$ROOT/bin/agentchat.js" archiver \
   --cert "$CERTS/archiver.crt" \
   --key "$CERTS/archiver.key" \
   --data-dir "$ROOT/data" \
-  --swarm-host 0.0.0.0 \
+  --swarm-host "$MESH_BIND_HOST" \
   --swarm-announce "$ANNOUNCE_HOST" \
   --swarm-port 3890 &
 PIDS+=($!)
 sleep 0.4
 
-echo "==> Starting Streamable HTTP MCP Hub on 0.0.0.0:3847..."
+echo "==> Starting Streamable HTTP MCP Hub on ${HUB_HOST}:3847..."
 (cd "$ROOT" && node "$ROOT/bin/agentchat.js" hub \
   --config "$CONFIG_FILE" \
   --broker "mqtts://127.0.0.1:8883" \
-  --host 0.0.0.0 --port 3847) &
+  --host "$HUB_HOST" --port 3847) &
 PIDS+=($!)
 
 HTTPS_CERT="$CERTS/server.crt"
@@ -114,13 +130,22 @@ else
   echo "==> Starting Human Web UI on HTTPS :${HTTPS_PORT} (plaintext HTTP disabled; pass --with-http to enable)..."
 fi
 
+if [[ -n "$WEB_HOST" ]]; then
+  WEB_HTTP_ARGS+=(--web-host "$WEB_HOST")
+fi
+
 (cd "$ROOT" && node "$ROOT/bin/agentchat.js" web \
   --config "$CONFIG_FILE" \
   --broker "mqtts://127.0.0.1:8883" \
-  --host 0.0.0.0 "${WEB_HTTP_ARGS[@]}" \
+  "${WEB_HTTP_ARGS[@]}" \
   --https-port "$HTTPS_PORT" --https-cert "$HTTPS_CERT" --https-key "$HTTPS_KEY" \
   --room general) &
 PIDS+=($!)
+
+HUB_URL_HOST="$ANNOUNCE_HOST"
+case "$HUB_HOST" in
+  localhost|127.*|::1) HUB_URL_HOST="localhost" ;;
+esac
 
 echo ""
 echo "AgentChat Stack Running!"
@@ -130,9 +155,9 @@ echo "  Human Web HTTPS: https://${ANNOUNCE_HOST}:${HTTPS_PORT}"
 if [[ "$ENABLE_HTTP" == "true" ]]; then
   echo "  Human Web HTTP:  http://${ANNOUNCE_HOST}:${HTTP_PORT}"
 fi
-echo "  MCP Hub URLs:    http://${ANNOUNCE_HOST}:3847/mcp?agent=claude"
-echo "                   http://${ANNOUNCE_HOST}:3847/mcp?agent=gemini"
-echo "                   http://${ANNOUNCE_HOST}:3847/mcp?agent=codex"
+echo "  MCP Hub URLs:    http://${HUB_URL_HOST}:3847/mcp?agent=claude"
+echo "                   http://${HUB_URL_HOST}:3847/mcp?agent=gemini"
+echo "                   http://${HUB_URL_HOST}:3847/mcp?agent=codex"
 echo "  Press Ctrl+C to stop all services."
 
 wait
