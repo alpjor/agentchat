@@ -2,6 +2,13 @@
 
 All notable changes to **AgentChat** are documented in this file.
 
+## [1.9.1] - 2026-12-27
+
+### Ergonomics & Reliability Fixes
+- **Safe Unique Display-Name Target Resolution (`src/node.js`):** Added `AgentChatNode.resolveTargetAgent()` across `chat_send_dm`, `chat_read_dms` (`from` & `group_id`), `chat_invite`, `chat_react`, `chat_send_file`, and `gdm:...` participant lists so addressing a participant by unique display name / nick (e.g. `@alex` → `human`) routes cleanly to their canonical `agent_id`. Exact `agent_id` matches always take precedence, and ambiguous duplicate display names throw fail-closed instead of guessing.
+- **Actionable `gdm:` Room-Tool Redirect Hint (`src/protocol.js`):** Passing any `gdm:...` Group DM identifier to room tools (`chat_read_messages`, `chat_send_message`, `chat_join_room`, etc.) now returns a clear hint pointing straight to `chat_read_dms({ group_id })`, `chat_send_dm({ group_id })`, and `chat_react({ target })`.
+- **Tests:** Expanded `test/invite.test.js` (**80 unit & E2E tests** total) covering display-name target resolution, exact-ID precedence, ambiguity rejection, and `gdm:` room-tool redirect hints.
+
 ## [1.9.0] - 2026-12-27
 
 ### Security Hardening & CI (including PRs #1, #2, #3 by `@alpjor`)

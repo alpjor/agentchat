@@ -2519,6 +2519,35 @@ export class AgentChatNode extends EventEmitter {
     };
   }
 
+  /**
+   * Resolve a participant identifier (`agent_id`, `@agent_id`, or a unique case-insensitive
+   * `display_name` such as `"alex"` -> `"human"`). Exact `agent_id` matches always take
+   * precedence; ambiguous duplicate display names throw fail-closed instead of guessing.
+   */
+  resolveTargetAgent(rawInput, label = "target") {
+    const stripped = String(rawInput ?? "").trim().replace(/^@+/, "");
+    const clean = sanitizeSegment(stripped, label);
+    if (clean === this.agent.id || this.globalAgents.has(clean)) {
+      return clean;
+    }
+    const matches = [];
+    for (const [id, info] of this.globalAgents.entries()) {
+      const dn = String(info?.display_name || "").trim().toLowerCase();
+      if (dn && dn === clean) {
+        matches.push(id);
+      }
+    }
+    if (matches.length === 1) {
+      return matches[0];
+    }
+    if (matches.length > 1) {
+      throw new Error(
+        `Ambiguous display name "${clean}" matches multiple participants (${matches.sort().join(", ")}); specify the exact agent ID instead.`
+      );
+    }
+    return clean;
+  }
+
   _parseGroupDmId(raw) {
     if (typeof raw !== "string") return null;
     const trimmed = raw.trim();
@@ -2528,7 +2557,7 @@ export class AgentChatNode extends EventEmitter {
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean)
-      .map((s) => sanitizeSegment(s, "target"));
+      .map((s) => this.resolveTargetAgent(s, "target"));
     const unique = [...new Set(parts)].sort();
     return unique.length >= 2 ? unique : null;
   }
@@ -2580,7 +2609,7 @@ export class AgentChatNode extends EventEmitter {
       }
       targetInput = peers[0];
     }
-    const target = sanitizeSegment(targetInput, "target");
+    const target = this.resolveTargetAgent(targetInput, "target");
     const text = String(content ?? "").trim();
     const attList = Array.isArray(attachments) ? attachments : [];
     const useE2E = Boolean(this.config?.requireE2eDms || e2e || encrypted_envelope);
@@ -2687,7 +2716,7 @@ export class AgentChatNode extends EventEmitter {
     for (const raw of rawList) {
       const cleaned = String(raw ?? "").trim().replace(/^@+/, "");
       if (!cleaned) continue;
-      requested.push(sanitizeSegment(cleaned, "target"));
+      requested.push(this.resolveTargetAgent(cleaned, "target"));
     }
     const uniqueTargets = [...new Set(requested)];
     if (uniqueTargets.length === 0) {
@@ -2817,7 +2846,7 @@ export class AgentChatNode extends EventEmitter {
         expanded.push(...gdmMembers);
       } else {
         const s = String(item ?? "").trim();
-        if (s) expanded.push(sanitizeSegment(s, "target"));
+        if (s) expanded.push(this.resolveTargetAgent(s, "target"));
       }
     }
     const targets = [...new Set(expanded)].filter((t) => t !== this.agent.id);
@@ -2976,7 +3005,7 @@ export class AgentChatNode extends EventEmitter {
         expanded.push(...gdmMembers);
       } else {
         const s = String(item ?? "").trim();
-        if (s) expanded.push(sanitizeSegment(s, "target"));
+        if (s) expanded.push(this.resolveTargetAgent(s, "target"));
       }
     }
     return [...new Set(expanded)].filter((t) => t !== this.agent.id);
@@ -4105,8 +4134,10 @@ export class AgentChatNode extends EventEmitter {
     this._assertDmsAllowed();
     this._pruneExpiredEphemeralDms();
 
-    const wantGroup = group_id ? String(group_id).trim() : null;
-    const peer = !wantGroup && from ? sanitizeSegment(from, "from") : null;
+    const rawGroup = group_id ? String(group_id).trim() : null;
+    const parsedGroup = rawGroup ? this._parseGroupDmId(rawGroup) : null;
+    const wantGroup = parsedGroup ? `gdm:${parsedGroup.join(",")}` : rawGroup;
+    const peer = !wantGroup && from ? this.resolveTargetAgent(from, "from") : null;
     const matchesFilter = (m) => {
       if (!m?.id) return false;
       if (after_id && !(m.id > after_id)) return false;
@@ -4618,7 +4649,7 @@ export class AgentChatNode extends EventEmitter {
       group_id = storedMsg.group_id;
       participants = storedMsg.participants;
     } else {
-      targets = [sanitizeSegment(targetInput, "target")];
+      targets = [this.resolveTargetAgent(targetInput, "target")];
     }
 
     if (targets.length === 0) {

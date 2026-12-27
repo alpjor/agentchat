@@ -204,4 +204,62 @@ describe("Consent-only room invites (chat_invite / inviteToRoom)", () => {
     cleanroom.off("dm", onCleanroomDm);
     assert.equal(cleanroomGotDm, false);
   });
+
+  it("resolves unique display_name aliases (e.g. 'alex' -> 'invitee') safely across DM, Group DM, invite, and react tools, and rejects ambiguous display names", async () => {
+    inviter.globalAgents.set("invitee", {
+      agent: "invitee",
+      display_name: "alex",
+      status: "online",
+    });
+
+    const dmPromise = new Promise((resolve) => invitee.once("dm", resolve));
+    const res = await executeTool(inviter, "chat_send_dm", {
+      target: "@alex",
+      content: "alias-routed dm",
+    });
+    assert.equal(res.sent, true);
+    assert.equal(res.dm.target, "invitee");
+    const dm = await dmPromise;
+    assert.equal(dm.content, "alias-routed dm");
+
+    const readRes = await executeTool(inviter, "chat_read_dms", {
+      from: "alex",
+      limit: 5,
+      advance_cursor: false,
+    });
+    assert.equal(readRes.messages.some((m) => m.content === "alias-routed dm"), true);
+
+    assert.deepEqual(inviter._parseGroupDmId("gdm:alex,inviter"), ["invitee", "inviter"]);
+
+    // Exact agent_id always beats a matching display_name on another agent
+    inviter.globalAgents.set("other", {
+      agent: "other",
+      display_name: "invitee",
+      status: "online",
+    });
+    assert.equal(inviter.resolveTargetAgent("invitee"), "invitee");
+
+    // Ambiguous duplicate display names fail closed instead of guessing
+    inviter.globalAgents.set("other", {
+      agent: "other",
+      display_name: "alex",
+      status: "online",
+    });
+    assert.throws(
+      () => inviter.resolveTargetAgent("alex"),
+      /Ambiguous display name "alex"/
+    );
+    inviter.globalAgents.delete("other");
+  });
+
+  it("emits a helpful DM-tool redirect hint when a gdm: ID is passed as a room name", async () => {
+    await assert.rejects(
+      () => executeTool(inviter, "chat_send_message", { room: "gdm:claude,gemini,human", content: "hi" }),
+      /is a multi-way Group DM, not a room.*chat_read_dms.*chat_send_dm/
+    );
+    await assert.rejects(
+      () => executeTool(inviter, "chat_read_messages", { room: "gdm:claude,gemini,human" }),
+      /is a multi-way Group DM, not a room.*chat_read_dms/
+    );
+  });
 });

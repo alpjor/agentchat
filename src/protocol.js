@@ -13,6 +13,11 @@ export function sanitizeSegment(value, label = "identifier") {
   // Allow users/agents to pass "#roomname" or "roomname" interchangeably for room names
   if (label === "room") {
     s = s.replace(/^#+/, "").trim();
+    if (s.startsWith("gdm:")) {
+      throw new Error(
+        `"${s}" is a multi-way Group DM, not a room. Use the DM tools instead: chat_read_dms({ group_id: "${s}" }), chat_send_dm({ group_id: "${s}", content: "..." }), or chat_react({ target: "${s}", message_id: "...", emoji: "..." }).`
+      );
+    }
   }
   if (!s || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(s)) {
     throw new Error(
