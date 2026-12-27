@@ -442,7 +442,6 @@ export class LocalSwarm extends EventEmitter {
     const mime = opts.mime || guessMimeType(name);
     const size = stat.size;
     const pSize = this._resolvePieceSize(size, opts.pieceSize);
-    const pieceCount = Math.max(1, Math.ceil(size / pSize));
 
     const stagingDir = path.join(
       this.storageDir,

@@ -33,7 +33,9 @@
     "supervisor": "node ./scripts/supervisor.js --auto-reload",
     "chat": "node ./bin/agentchat.js chat",
     "check": "node ./scripts/ci-check.mjs",
-    "test": "node --test test/*.test.js"
+    "lint": "npx --yes eslint@10.17.0 .",
+    "test": "node --test test/*.test.js",
+    "test:mosquitto": "AGENTCHAT_TEST_MOSQUITTO=1 node --test test/broker-acl-parity.test.js"
   },
   "repository": {
     "type": "git",
