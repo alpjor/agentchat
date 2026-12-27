@@ -513,8 +513,9 @@ export class StreamableHttpMcpHub {
         return { ok: false, status: 401, error: "Invalid Hub token" };
       }
 
-      // No token presented: enforce strictly unless staged mode explicitly allows this un-enforced agent
-      if (enforcementMode === "staged" && !hubToken) {
+      // No token presented: reject, unless staged mode leaves this agent un-enforced and the
+      // request comes directly from this machine
+      if (enforcementMode === "staged" && !hubToken && isTrustedLocalRequest(req)) {
         const targetEntry = requestedClean ? agentTokenEntries[requestedClean] : null;
         if (!requestedClean || !targetEntry || !targetEntry.enforce) {
           if (requestedClean) {

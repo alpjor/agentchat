@@ -12,7 +12,7 @@ import { isTrustedLocalRequest } from "../src/local-request.js";
 import { StreamableHttpMcpHub } from "../src/mcp/http.js";
 import { TOOL_DEFINITIONS } from "../src/mcp/tools.js";
 import { AgentChatNode } from "../src/node.js";
-import { computeInfohash, LocalSwarm } from "../src/transfer/swarm.js";
+import { computeInfohash, isManifestForInfohash, LocalSwarm } from "../src/transfer/swarm.js";
 import { WebChatServer } from "../src/web/server.js";
 
 const logger = createLogger("silent", "secure-defaults-test");
@@ -127,6 +127,29 @@ describe("Secure defaults", () => {
     assert.equal(auth("192.168.1.20").status, 401);
   });
 
+  it("staged tokens stay optional on localhost but are required from other machines", async () => {
+    const tokensFile = path.join(tmpDir, "data", "hub-tokens.json");
+    const url = new URL(`${hubUrl}?agent=claude`);
+    const auth = (remoteAddress, headers = {}) =>
+      hub._authorizeRequest(
+        { socket: { remoteAddress }, headers: { host: "localhost:3847", ...headers } },
+        url,
+        "claude"
+      );
+    fs.writeFileSync(
+      tokensFile,
+      JSON.stringify({ mode: "staged", agents: { claude: { token: "claude-token", enforce: false } } })
+    );
+    try {
+      assert.equal(auth("127.0.0.1").ok, true);
+      assert.equal(auth("192.168.1.20").status, 401);
+      assert.equal(auth("192.168.1.20", { authorization: "Bearer claude-token" }).ok, true);
+      assert.equal(auth("127.0.0.1", { origin: "https://evil.example" }).status, 401);
+    } finally {
+      fs.rmSync(tokensFile);
+    }
+  });
+
   it("tokenless Hub and login-less Web UI accept direct localhost but reject proxied and cross-site requests", async () => {
     const watchUrl = `${new URL(hubUrl).origin}/watch?agent=claude&timeout=1`;
     assert.equal((await request(watchUrl)).status, 200);
@@ -194,6 +217,33 @@ describe("Secure defaults", () => {
     fs.writeFileSync(path.join(storageDir, infohash, "manifest.json"), JSON.stringify(swapped));
     const reloaded = new LocalSwarm({ agentId: "victim", mqtt: new EventEmitter(), storageDir, logger });
     assert.equal(reloaded.manifests.size, 0);
+  });
+
+  it("rejects malformed swarm manifests even when they hash correctly", () => {
+    const hash = "a".repeat(64);
+    const check = (overrides) => {
+      const m = { name: "f.bin", size: 3000, piece_size: 1024, piece_count: 3, piece_hashes: [hash, hash, hash], ...overrides };
+      m.infohash = computeInfohash(m);
+      return isManifestForInfohash(m, m.infohash);
+    };
+    assert.equal(check({}), true);
+    assert.equal(check({ size: 0, piece_count: 1, piece_hashes: [hash] }), true);
+
+    const many = 262_145;
+    const bad = {
+      "zero piece_size": { piece_size: 0 },
+      "tiny piece_size": { piece_size: 1, size: 3 },
+      "negative size": { size: -1, piece_count: 1, piece_hashes: [hash] },
+      "non-integer size": { size: 2999.5 },
+      "string size": { size: "3000" },
+      "piece_count inconsistent with size": { piece_count: 4, piece_hashes: [hash, hash, hash, hash] },
+      "too many pieces": { size: many * 1024, piece_count: many, piece_hashes: Array(many).fill(hash) },
+      "non-hex piece hash": { piece_hashes: [hash, hash, "z".repeat(64)] },
+      "name with a path": { name: "../f.bin" },
+      "dot-dot name": { name: ".." },
+      "missing name": { name: undefined },
+    };
+    for (const [label, overrides] of Object.entries(bad)) assert.equal(check(overrides), false, label);
   });
 
   it("does not let agents switch off the loop guard", async () => {
