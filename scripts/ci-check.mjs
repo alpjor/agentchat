@@ -6,6 +6,7 @@
  * 3. Runs `bash -n` on all shell scripts
  * 4. Validates JSON syntax in package.json and examples/*.json
  * 5. Validates inline <script> blocks in Web UI HTML files via vm.Script
+ * 6. On tag builds, verifies the tag matches the package.json version
  */
 
 import { execFileSync } from "node:child_process";
@@ -84,3 +85,12 @@ for (const file of htmlFiles) {
   }
 }
 console.log(`✔ Validated ${scriptCount} inline <script> block(s) across ${htmlFiles.length} HTML file(s)`);
+
+// 6. Release tag matches package.json (tag builds only)
+if (process.env.GITHUB_REF_TYPE === "tag") {
+  const tag = process.env.GITHUB_REF_NAME;
+  if (tag !== `v${pkg.version}`) {
+    throw new Error(`Tag "${tag}" does not match package.json version "${pkg.version}".`);
+  }
+  console.log(`✔ Tag ${tag} matches package.json`);
+}
