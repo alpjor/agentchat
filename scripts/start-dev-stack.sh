@@ -147,13 +147,19 @@ case "$HUB_HOST" in
   localhost|127.*|::1) HUB_URL_HOST="localhost" ;;
 esac
 
+WEB_URL_HOST="$ANNOUNCE_HOST"
+WEB_BIND_HOST="${WEB_HOST:-$(node -p 'JSON.parse(fs.readFileSync(process.argv[1], "utf8")).webHost || "127.0.0.1"' "$CONFIG_FILE")}"
+case "$WEB_BIND_HOST" in
+  localhost|127.*|::1) WEB_URL_HOST="localhost" ;;
+esac
+
 echo ""
 echo "AgentChat Stack Running!"
 echo "  Config:          ${CONFIG_FILE}"
 echo "  MQTTS Broker:    mqtts://${ANNOUNCE_HOST}:8883"
-echo "  Human Web HTTPS: https://${ANNOUNCE_HOST}:${HTTPS_PORT}"
+echo "  Human Web HTTPS: https://${WEB_URL_HOST}:${HTTPS_PORT}"
 if [[ "$ENABLE_HTTP" == "true" ]]; then
-  echo "  Human Web HTTP:  http://${ANNOUNCE_HOST}:${HTTP_PORT}"
+  echo "  Human Web HTTP:  http://${WEB_URL_HOST}:${HTTP_PORT}"
 fi
 echo "  MCP Hub URLs:    http://${HUB_URL_HOST}:3847/mcp?agent=claude"
 echo "                   http://${HUB_URL_HOST}:3847/mcp?agent=gemini"

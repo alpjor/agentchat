@@ -8,6 +8,8 @@ import { DEFAULT_TOPIC_PREFIX, makeTopics, parseTopic } from "../protocol.js";
 
 const LARGE_FILE_THRESHOLD_BYTES = 64 * 1024 * 1024; // 64 MiB
 const LARGE_FILE_MIN_PIECE_BYTES = 1024 * 1024; // 1 MiB pieces for large files
+const MIN_PIECE_BYTES = 1024;
+const MAX_MANIFEST_PIECES = 262_144; // 256 GiB at 1 MiB pieces
 
 const MIME_BY_EXT = {
   ".png": "image/png",
@@ -72,14 +74,23 @@ export function computeInfohash({ name, size, piece_size, piece_hashes }) {
  * Manifests arrive from peers, and the infohash is also used as a directory name.
  */
 export function isManifestForInfohash(manifest, infohash) {
-  return Boolean(
-    manifest &&
-      typeof manifest === "object" &&
-      typeof infohash === "string" &&
-      manifest.infohash === infohash &&
-      Array.isArray(manifest.piece_hashes) &&
-      manifest.piece_count === manifest.piece_hashes.length &&
-      computeInfohash(manifest) === infohash
+  if (!manifest || typeof manifest !== "object" || typeof infohash !== "string") return false;
+  const { name, size, piece_size, piece_count, piece_hashes } = manifest;
+  return (
+    manifest.infohash === infohash &&
+    typeof name === "string" &&
+    !["", ".", ".."].includes(name) &&
+    path.basename(name) === name &&
+    Number.isSafeInteger(size) &&
+    size >= 0 &&
+    Number.isSafeInteger(piece_size) &&
+    piece_size >= MIN_PIECE_BYTES &&
+    piece_count === Math.max(1, Math.ceil(size / piece_size)) &&
+    piece_count <= MAX_MANIFEST_PIECES &&
+    Array.isArray(piece_hashes) &&
+    piece_hashes.length === piece_count &&
+    piece_hashes.every((h) => typeof h === "string" && /^[a-f0-9]{64}$/.test(h)) &&
+    computeInfohash(manifest) === infohash
   );
 }
 
@@ -124,7 +135,7 @@ export class LocalSwarm extends EventEmitter {
     this.bindHost = options.bindHost ?? "127.0.0.1";
     this.announceHost = options.announceHost ?? this.bindHost;
     this.requestedPort = options.port ?? 0;
-    this.pieceSize = Math.max(1024, options.pieceSize ?? 262_144);
+    this.pieceSize = Math.max(MIN_PIECE_BYTES, options.pieceSize ?? 262_144);
     this.concurrency = Math.max(1, Math.min(16, options.concurrency ?? 4));
     this.token = options.token ?? "";
     this.autoSeed = options.autoSeed ?? false;
@@ -403,12 +414,12 @@ export class LocalSwarm extends EventEmitter {
 
   _resolvePieceSize(size, explicitPieceSize) {
     if (explicitPieceSize !== undefined && explicitPieceSize !== null) {
-      return Math.max(1024, explicitPieceSize);
+      return Math.max(MIN_PIECE_BYTES, explicitPieceSize);
     }
     if (size > LARGE_FILE_THRESHOLD_BYTES) {
       return Math.max(this.pieceSize, LARGE_FILE_MIN_PIECE_BYTES);
     }
-    return Math.max(1024, this.pieceSize);
+    return Math.max(MIN_PIECE_BYTES, this.pieceSize);
   }
 
   /**

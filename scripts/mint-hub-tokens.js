@@ -3,6 +3,9 @@
  * Local-only CLI to manage chmod 0600 per-agent Hub bearer tokens (`data/hub-tokens.json`)
  * with zero-downtime staged rollout (`staged` -> per-agent `enforce` -> mesh-wide `strict`).
  *
+ * In staged mode, agents without `enforce` may still connect without a token, but only from
+ * localhost. Requests from other machines always need a token.
+ *
  * NEVER prints token values unless `show <agent>` is explicitly invoked in your local terminal.
  *
  * Usage:
@@ -112,7 +115,7 @@ function ensureDoc() {
 
 if (!cmd || cmd === "--help" || cmd === "-h") {
   console.log(`Usage:
-  node scripts/mint-hub-tokens.js init [agent...]   Mint 256-bit tokens (staged mode, enforce: false)
+  node scripts/mint-hub-tokens.js init [agent...]   Mint 256-bit tokens (staged: optional on localhost, required remotely)
   node scripts/mint-hub-tokens.js status            Show rollout & live auth status (no secrets printed)
   node scripts/mint-hub-tokens.js show <agent>      Print ONE agent's token + header snippets locally
   node scripts/mint-hub-tokens.js enforce <agent..> Enforce token for specific agent(s) (hot-reloaded)
@@ -152,6 +155,9 @@ if (cmd === "init" || cmd === "mint") {
   console.log(`Saved ${TOKENS_FILE} (chmod 600, mode=${doc.mode}, allowQueryToken=${doc.allowQueryToken})`);
   if (minted.length) console.log(`  Minted (${minted.length}): ${minted.join(", ")}`);
   if (kept.length) console.log(`  Preserved existing (${kept.length}): ${kept.join(", ")}`);
+  if (doc.mode === "staged") {
+    console.log("Staged mode: tokens are optional on localhost until you run 'enforce' or 'strict', and always required from other machines.");
+  }
   console.log(`Next: run 'node scripts/mint-hub-tokens.js show <agent>' locally to hand each agent its token out-of-band.`);
   process.exit(0);
 }
