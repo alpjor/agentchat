@@ -188,13 +188,7 @@ export class EmbeddedMqttBroker extends EventEmitter {
       if (state.connected && !state.cleanDisconnect && state.will) {
         const w = state.will;
         this.logger?.debug?.(`Publishing LWT for ${state.clientId} on ${w.topic}`);
-        this._routePublish({
-          topic: w.topic,
-          payload: w.payload,
-          qos: w.qos,
-          retain: w.retain,
-          senderUsername: state.username,
-        });
+        this._publishFromClient(state, w);
       }
     });
   }
@@ -242,36 +236,10 @@ export class EmbeddedMqttBroker extends EventEmitter {
 
       case PacketType.PUBLISH: {
         if (!state.connected) return;
-        const allowed =
-          !this.enforceAcl ||
-          defaultAclCheck({
-            username: state.username,
-            action: "write",
-            topic: pkt.topic,
-            prefix: this.topicPrefix,
-          });
-
         if (pkt.qos === 1 && pkt.packetId !== undefined) {
           state.socket.write(encodePuback(pkt.packetId));
         }
-        if (!allowed) {
-          this.logger?.warn(
-            `ACL denied WRITE by "${state.username}" on "${pkt.topic}"`
-          );
-          this.emit("aclDenied", {
-            username: state.username,
-            action: "write",
-            topic: pkt.topic,
-          });
-          return;
-        }
-        this._routePublish({
-          topic: pkt.topic,
-          payload: pkt.payload,
-          qos: pkt.qos,
-          retain: pkt.retain,
-          senderUsername: state.username,
-        });
+        this._publishFromClient(state, pkt);
         break;
       }
 
@@ -328,6 +296,24 @@ export class EmbeddedMqttBroker extends EventEmitter {
       default:
         break;
     }
+  }
+
+  /** Route a client's PUBLISH or Last Will, dropping it if the client may not write to the topic. */
+  _publishFromClient(state, { topic, payload, qos, retain }) {
+    const allowed =
+      !this.enforceAcl ||
+      defaultAclCheck({
+        username: state.username,
+        action: "write",
+        topic,
+        prefix: this.topicPrefix,
+      });
+    if (!allowed) {
+      this.logger?.warn(`ACL denied WRITE by "${state.username}" on "${topic}"`);
+      this.emit("aclDenied", { username: state.username, action: "write", topic });
+      return;
+    }
+    this._routePublish({ topic, payload, qos, retain });
   }
 
   _isSubscriptionAllowed(username, filter) {
