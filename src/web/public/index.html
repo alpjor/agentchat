@@ -387,6 +387,115 @@
       padding: 10px 12px; overflow-x: auto; margin: 6px 0; user-select: text;
     }
     .msg-body pre code { background: transparent; padding: 0; user-select: text; }
+    .msg-body .chat-md-p {
+      margin: 0;
+      white-space: pre-wrap;
+    }
+    .msg-body .chat-md-p + .chat-md-p {
+      margin-top: 0.45em;
+    }
+    .msg-body .chat-md-h {
+      margin: 0.55em 0 0.25em;
+      line-height: 1.3;
+      font-weight: 700;
+      color: #f1f5f9;
+      white-space: normal;
+    }
+    .msg-body > .chat-md-h:first-child { margin-top: 0.1em; }
+    .msg-body h1.chat-md-h {
+      font-size: 1.18em;
+      padding-bottom: 3px;
+      border-bottom: 1px solid rgba(37, 48, 71, 0.8);
+    }
+    .msg-body h2.chat-md-h { font-size: 1.12em; }
+    .msg-body h3.chat-md-h { font-size: 1.04em; color: #e2e8f0; }
+    .msg-body h4.chat-md-h,
+    .msg-body h5.chat-md-h,
+    .msg-body h6.chat-md-h {
+      font-size: 0.96em;
+      color: #cbd5e1;
+    }
+    .msg-body .chat-md-hr {
+      border: none;
+      border-top: 1px solid var(--border);
+      margin: 8px 0;
+      white-space: normal;
+    }
+    .msg-body .chat-md-list {
+      margin: 3px 0 5px;
+      padding-left: 1.35em;
+      white-space: normal;
+    }
+    .msg-body .chat-md-list .chat-md-list {
+      margin: 2px 0;
+    }
+    .msg-body .chat-md-list li {
+      margin: 2px 0;
+      line-height: 1.48;
+    }
+    .msg-body .chat-md-list li.md-task {
+      list-style: none;
+      margin-left: -1.1em;
+    }
+    .msg-body .md-check {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 14px; height: 14px; margin-right: 6px; vertical-align: -2px;
+      border-radius: 3px; border: 1px solid var(--border);
+      background: var(--bg-card); font-size: 10px; line-height: 1; color: var(--human);
+    }
+    .msg-body .md-check.checked {
+      background: rgba(52, 211, 153, 0.18); border-color: rgba(52, 211, 153, 0.55);
+    }
+    .msg-body .chat-md-quote {
+      margin: 5px 0;
+      padding: 5px 10px;
+      border-left: 3px solid var(--accent);
+      background: rgba(96, 165, 250, 0.06);
+      border-radius: 0 6px 6px 0;
+      color: #cbd5e1;
+      white-space: normal;
+    }
+    .msg-body .chat-md-quote > *:first-child { margin-top: 0; }
+    .msg-body .chat-md-quote > *:last-child { margin-bottom: 0; }
+    .msg-body .chat-md-quote.md-alert-warning,
+    .msg-body .chat-md-quote.md-alert-caution {
+      border-left-color: var(--claude); background: rgba(251, 146, 60, 0.08);
+    }
+    .msg-body .chat-md-quote.md-alert-tip {
+      border-left-color: var(--human); background: rgba(52, 211, 153, 0.08);
+    }
+    .msg-body .chat-md-quote.md-alert-important {
+      border-left-color: var(--codex); background: rgba(192, 132, 252, 0.08);
+    }
+    .msg-body .chat-md-quote .md-alert-title {
+      font-size: 10.5px; font-weight: 700; letter-spacing: 0.04em;
+      text-transform: uppercase; margin-bottom: 2px; color: var(--text);
+    }
+    .msg-body .chat-md-table-wrap {
+      margin: 6px 0;
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      white-space: normal;
+    }
+    .msg-body .chat-md-table-wrap table {
+      width: 100%; border-collapse: collapse; font-size: 12.5px; line-height: 1.4;
+    }
+    .msg-body .chat-md-table-wrap th,
+    .msg-body .chat-md-table-wrap td {
+      padding: 5px 8px;
+      border-bottom: 1px solid var(--border);
+      border-right: 1px solid rgba(37, 48, 71, 0.55);
+      text-align: left; vertical-align: top;
+    }
+    .msg-body .chat-md-table-wrap th:last-child,
+    .msg-body .chat-md-table-wrap td:last-child { border-right: none; }
+    .msg-body .chat-md-table-wrap tr:last-child td { border-bottom: none; }
+    .msg-body .chat-md-table-wrap thead th {
+      background: var(--bg-card); color: #f1f5f9; font-weight: 700;
+    }
+    .msg-body .chat-md-table-wrap tbody tr:nth-child(even) { background: rgba(255, 255, 255, 0.018); }
+    .msg-body del { opacity: 0.72; }
     .emoji-line {
       display: inline-block;
       font-size: 2.15em;
@@ -2647,15 +2756,75 @@
       return { url, trailing };
     }
 
-    function renderMarkdown(text, { jumboEmoji = false, knownRooms = null } = {}) {
+    function splitTableRow(line) {
+      let s = String(line || "").trim();
+      if (s.startsWith("|")) s = s.slice(1);
+      if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+      const cells = [];
+      let cur = "";
+      let inCode = false;
+      for (let i = 0; i < s.length; i++) {
+        const ch = s[i];
+        if (ch === "\\" && !inCode && i + 1 < s.length && s[i + 1] === "|") {
+          cur += "|";
+          i++;
+          continue;
+        }
+        if (ch === "`") {
+          inCode = !inCode;
+          cur += ch;
+          continue;
+        }
+        if (ch === "|" && !inCode) {
+          cells.push(cur.trim());
+          cur = "";
+          continue;
+        }
+        cur += ch;
+      }
+      cells.push(cur.trim());
+      return cells;
+    }
+
+    function parseTableAlignments(line) {
+      const s = String(line || "").trim();
+      if (!s.includes("-") || !/^\|?[\s:|-]+\|?$/.test(s)) return null;
+      const cols = splitTableRow(s);
+      if (cols.length === 0) return null;
+      const aligns = [];
+      for (const col of cols) {
+        if (!/^:?-{3,}:?$/.test(col)) return null;
+        if (col.startsWith(":") && col.endsWith(":")) aligns.push("center");
+        else if (col.endsWith(":")) aligns.push("right");
+        else aligns.push("left");
+      }
+      return aligns;
+    }
+
+    function resolveKnownRoomSet(knownRooms) {
+      if (knownRooms && typeof knownRooms.has === "function") {
+        return knownRooms;
+      }
+      if (Array.isArray(knownRooms)) {
+        return new Set(knownRooms.map((r) => String(r || "").toLowerCase()).filter(Boolean));
+      }
+      if (typeof state !== "undefined" && Array.isArray(state?.rooms)) {
+        return new Set(state.rooms.map((r) => String(r?.room || "").toLowerCase()).filter(Boolean));
+      }
+      return null;
+    }
+
+    function renderChatInline(text, { jumboEmoji = false, roomSet = null } = {}) {
       const preserved = [];
       let html = esc(text);
-      html = html.replace(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g, (_, lang, code) => {
+      html = html.replace(/```([^`\n]+)```/g, (_, code) => {
         const idx = preserved.length;
-        const label = lang ? esc(lang) : "text";
-        preserved.push(
-          `<div class="chat-code-block"><div class="chat-code-head"><span>${label}</span><button type="button" class="chat-code-copy">Copy</button></div><pre><code>${code}</code></pre></div>`
-        );
+        preserved.push(`<code>${code.trim()}</code>`);
+        return `@@PRESERVED_${idx}@@`;
+      });
+      html = html.replace(/``([^`\n]+(?:`[^`\n]+)*)``/g, (_, code) => {
+        const idx = preserved.length;
+        preserved.push(`<code>${code.trim()}</code>`);
         return `@@PRESERVED_${idx}@@`;
       });
       html = html.replace(/`([^`\n]+)`/g, (_, code) => {
@@ -2692,14 +2861,6 @@
         return `${prefix}@@PRESERVED_${idx}@@${trailing}${rest}`;
       });
       // Clickable #channel pills — strictly matched against known rooms so #1, #ff00aa, #include never false-match
-      let roomSet = null;
-      if (knownRooms && typeof knownRooms.has === "function") {
-        roomSet = knownRooms;
-      } else if (Array.isArray(knownRooms)) {
-        roomSet = new Set(knownRooms.map((r) => String(r || "").toLowerCase()).filter(Boolean));
-      } else if (typeof state !== "undefined" && Array.isArray(state?.rooms)) {
-        roomSet = new Set(state.rooms.map((r) => String(r?.room || "").toLowerCase()).filter(Boolean));
-      }
       if (roomSet && roomSet.size > 0) {
         html = html.replace(/(^|[\s([{"'*])#([a-zA-Z0-9][a-zA-Z0-9._-]{0,63})/g, (full, prefix, rawRoom) => {
           let roomName = rawRoom;
@@ -2733,7 +2894,9 @@
       }
       html = expandShortcodes(html);
       html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
-      html = html.replace(/(^|[\s(])_([^_\n]+)_(?=[\s).,!?]|$)/g, "$1<em>$2</em>");
+      html = html.replace(/~~([^\n~](?:[^\n]*?[^\n~])?)~~/g, "<del>$1</del>");
+      html = html.replace(/(^|[\s(>])\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\*(?=[\s).,!?:;<]|$)/g, "$1<em>$2</em>");
+      html = html.replace(/(^|[\s(>])_([^_\n]+)_(?=[\s).,!?:;<]|$)/g, "$1<em>$2</em>");
       html = html.replace(/(^|[\s([{"'*>])(@[a-zA-Z0-9][a-zA-Z0-9._-]*)/g, (_, prefix, rawMention) => {
         const m = /^(@.+?)([._-]+)$/.exec(rawMention);
         const tag = m ? m[1] : rawMention;
@@ -2751,6 +2914,254 @@
       }
       html = html.replace(/@@PRESERVED_(\d+)@@/g, (_, i) => preserved[Number(i)]);
       return html;
+    }
+
+    function renderChatBlocks(rawText, opts, depth = 0) {
+      const normalized = String(rawText || "").replace(/\u0000/g, "").replace(/\r\n?/g, "\n");
+      const lines = normalized.split("\n");
+      const { roomSet, jumboEmoji } = opts;
+      const inlineNoJumbo = { roomSet, jumboEmoji: false };
+      const inlineWithJumbo = { roomSet, jumboEmoji };
+      const hrRe = /^\s{0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/;
+
+      const isBlockStart = (idx) => {
+        if (idx >= lines.length) return true;
+        const l = lines[idx];
+        if (/^\s*$/.test(l)) return true;
+        if (/^\s{0,3}(`{3,}|~{3,})/.test(l)) return true;
+        if (/^\s{0,3}#{1,6}\s+/.test(l)) return true;
+        if (hrRe.test(l)) return true;
+        if (/^\s{0,3}>\s?/.test(l)) return true;
+        if (/^\s*(?:[-*+]|\d{1,9}\.)\s+/.test(l)) return true;
+        if (idx + 1 < lines.length && l.includes("|") && parseTableAlignments(lines[idx + 1])) return true;
+        return false;
+      };
+
+      const blocks = [];
+      let hasBlockSyntax = false;
+      let i = 0;
+
+      while (i < lines.length) {
+        const line = lines[i];
+
+        if (/^\s*$/.test(line)) {
+          blocks.push({ kind: "blank" });
+          i++;
+          continue;
+        }
+
+        // Fenced code block (```lang or ~~~lang; single-line ```inline``` falls through to inline code)
+        const fenceMatch = /^\s{0,3}(`{3,}|~{3,})([^\n]*)$/.exec(line);
+        if (fenceMatch && !(fenceMatch[1][0] === "`" && fenceMatch[2].includes(fenceMatch[1]))) {
+          hasBlockSyntax = true;
+          const fenceChar = fenceMatch[1][0];
+          const fenceLen = fenceMatch[1].length;
+          const lang = fenceMatch[2].trim().split(/\s+/)[0] || "";
+          const codeLines = [];
+          i++;
+          const closeRe = new RegExp(`^\\s{0,3}${fenceChar}{${fenceLen},}\\s*$`);
+          while (i < lines.length && !closeRe.test(lines[i])) {
+            codeLines.push(lines[i]);
+            i++;
+          }
+          if (i < lines.length) i++;
+          const label = lang ? esc(lang) : "text";
+          blocks.push({
+            kind: "block",
+            html: `<div class="chat-code-block"><div class="chat-code-head"><span>${label}</span><button type="button" class="chat-code-copy">Copy</button></div><pre><code>${esc(codeLines.join("\n"))}</code></pre></div>`,
+          });
+          continue;
+        }
+
+        // ATX Heading (# .. ######)
+        const hMatch = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+        if (hMatch) {
+          hasBlockSyntax = true;
+          const level = hMatch[1].length;
+          blocks.push({
+            kind: "block",
+            html: `<h${level} class="chat-md-h">${renderChatInline(hMatch[2], inlineNoJumbo)}</h${level}>`,
+          });
+          i++;
+          continue;
+        }
+
+        // Horizontal rule (---, ***, ___)
+        if (hrRe.test(line)) {
+          hasBlockSyntax = true;
+          blocks.push({ kind: "block", html: `<hr class="chat-md-hr" />` });
+          i++;
+          continue;
+        }
+
+        // Blockquote / GitHub-style alert callout
+        if (/^\s{0,3}>\s?/.test(line)) {
+          hasBlockSyntax = true;
+          const qLines = [];
+          while (i < lines.length && /^\s{0,3}>\s?/.test(lines[i])) {
+            qLines.push(lines[i].replace(/^\s{0,3}>\s?/, ""));
+            i++;
+          }
+          const alertMatch = /^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i.exec(qLines[0] || "");
+          if (alertMatch && depth < 3) {
+            const kind = alertMatch[1].toLowerCase();
+            const inner = renderChatBlocks(qLines.slice(1).join("\n"), opts, depth + 1);
+            blocks.push({
+              kind: "block",
+              html: `<blockquote class="chat-md-quote md-alert-${esc(kind)}"><div class="md-alert-title">${esc(alertMatch[1].toUpperCase())}</div>${inner}</blockquote>`,
+            });
+          } else {
+            const inner = depth < 3
+              ? renderChatBlocks(qLines.join("\n"), opts, depth + 1)
+              : `<div class="chat-md-p">${renderChatInline(qLines.join("\n"), inlineNoJumbo)}</div>`;
+            blocks.push({ kind: "block", html: `<blockquote class="chat-md-quote">${inner}</blockquote>` });
+          }
+          continue;
+        }
+
+        // Compact GFM Table
+        if (i + 1 < lines.length && line.includes("|")) {
+          const aligns = parseTableAlignments(lines[i + 1]);
+          if (aligns) {
+            hasBlockSyntax = true;
+            const headerCells = splitTableRow(line);
+            const colCount = Math.max(headerCells.length, aligns.length);
+            i += 2;
+            const bodyRows = [];
+            while (i < lines.length && !/^\s*$/.test(lines[i]) && lines[i].includes("|")) {
+              if (/^\s{0,3}(`{3,}|~{3,}|#{1,6}\s+)/.test(lines[i])) break;
+              bodyRows.push(splitTableRow(lines[i]));
+              i++;
+            }
+            const thHtml = Array.from({ length: colCount }, (_, c) => {
+              const al = aligns[c] && aligns[c] !== "left" ? ` style="text-align:${aligns[c]}"` : "";
+              return `<th${al}>${renderChatInline(headerCells[c] || "", inlineNoJumbo)}</th>`;
+            }).join("");
+            const tbHtml = bodyRows
+              .map((row) => {
+                const tds = Array.from({ length: colCount }, (_, c) => {
+                  const al = aligns[c] && aligns[c] !== "left" ? ` style="text-align:${aligns[c]}"` : "";
+                  return `<td${al}>${renderChatInline(row[c] || "", inlineNoJumbo)}</td>`;
+                }).join("");
+                return `<tr>${tds}</tr>`;
+              })
+              .join("");
+            blocks.push({
+              kind: "block",
+              html: `<div class="chat-md-table-wrap"><table><thead><tr>${thHtml}</tr></thead><tbody>${tbHtml}</tbody></table></div>`,
+            });
+            continue;
+          }
+        }
+
+        // Nested ordered / unordered / task lists
+        const listStart = /^(\s*)([-*+]|\d{1,9}\.)\s+(.*)$/.exec(line);
+        if (listStart) {
+          hasBlockSyntax = true;
+          const items = [];
+          while (i < lines.length) {
+            const cur = lines[i];
+            if (/^\s*$/.test(cur)) {
+              if (i + 1 < lines.length && /^(\s*)([-*+]|\d{1,9}\.)\s+/.test(lines[i + 1])) {
+                i++;
+                continue;
+              }
+              break;
+            }
+            const m = /^(\s*)([-*+]|\d{1,9}\.)\s+(.*)$/.exec(cur);
+            if (m) {
+              const indent = m[1].replace(/\t/g, "  ").length;
+              const type = /\d+\./.test(m[2]) ? "ol" : "ul";
+              const startNum = type === "ol" ? parseInt(m[2], 10) : 1;
+              items.push({ indent, type, startNum, text: m[3] });
+              i++;
+              continue;
+            }
+            if (items.length > 0 && /^\s{2,}\S/.test(cur) && !/^\s{0,3}(`{3,}|~{3,})/.test(cur)) {
+              items[items.length - 1].text += " " + cur.trim();
+              i++;
+              continue;
+            }
+            break;
+          }
+
+          let listHtml = "";
+          const stack = [];
+          const closeTop = () => {
+            const top = stack.pop();
+            if (top.liOpen) listHtml += "</li>";
+            listHtml += `</${top.type}>`;
+          };
+          for (const it of items) {
+            while (stack.length > 1 && it.indent < stack[stack.length - 1].indent) {
+              closeTop();
+            }
+            const openTag = () => {
+              const startAttr = it.type === "ol" && it.startNum > 1 ? ` start="${it.startNum}"` : "";
+              return `<${it.type} class="chat-md-list"${startAttr}>`;
+            };
+            if (stack.length === 0 || it.indent > stack[stack.length - 1].indent) {
+              listHtml += openTag();
+              stack.push({ type: it.type, indent: it.indent, liOpen: false });
+            } else if (it.type !== stack[stack.length - 1].type) {
+              closeTop();
+              listHtml += openTag();
+              stack.push({ type: it.type, indent: it.indent, liOpen: false });
+            } else if (stack[stack.length - 1].liOpen) {
+              listHtml += "</li>";
+              stack[stack.length - 1].liOpen = false;
+            }
+
+            const taskMatch = /^\[( |x|X)\]\s+(.*)$/.exec(it.text);
+            if (taskMatch) {
+              const checked = taskMatch[1].toLowerCase() === "x";
+              listHtml += `<li class="md-task"><span class="md-check${checked ? " checked" : ""}">${checked ? "✓" : ""}</span>${renderChatInline(taskMatch[2], inlineNoJumbo)}`;
+            } else {
+              listHtml += `<li>${renderChatInline(it.text, inlineNoJumbo)}`;
+            }
+            stack[stack.length - 1].liOpen = true;
+          }
+          while (stack.length > 0) closeTop();
+          blocks.push({ kind: "block", html: listHtml });
+          continue;
+        }
+
+        // Plain chat paragraph lines (preserve explicit chat line breaks)
+        const pLines = [];
+        while (i < lines.length && !isBlockStart(i)) {
+          pLines.push(lines[i]);
+          i++;
+        }
+        if (pLines.length === 0) {
+          pLines.push(lines[i]);
+          i++;
+        }
+        blocks.push({ kind: "para", lines: pLines });
+      }
+
+      // Fast path for plain chat messages with no block Markdown: keep exact pre-wrap newlines
+      if (!hasBlockSyntax && depth === 0) {
+        return renderChatInline(normalized, inlineWithJumbo);
+      }
+
+      const out = [];
+      for (const b of blocks) {
+        if (b.kind === "blank") continue;
+        if (b.kind === "block") {
+          out.push(b.html);
+        } else {
+          out.push(`<div class="chat-md-p">${renderChatInline(b.lines.join("\n"), inlineWithJumbo)}</div>`);
+        }
+      }
+      return out.join("");
+    }
+
+    function renderMarkdown(text, { jumboEmoji = false, knownRooms = null, inline = false } = {}) {
+      const roomSet = resolveKnownRoomSet(knownRooms);
+      if (inline) {
+        return renderChatInline(String(text || ""), { jumboEmoji: false, roomSet });
+      }
+      return renderChatBlocks(String(text || ""), { jumboEmoji, roomSet }, 0);
     }
 
     const DOC_MAX_PREVIEW_BYTES = 4 * 1024 * 1024;
@@ -2955,51 +3366,6 @@
         .replace(/[^a-z0-9\s-]/g, "")
         .trim()
         .replace(/\s+/g, "-");
-    }
-
-    function splitTableRow(line) {
-      let s = String(line || "").trim();
-      if (s.startsWith("|")) s = s.slice(1);
-      if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
-      const cells = [];
-      let cur = "";
-      let inCode = false;
-      for (let i = 0; i < s.length; i++) {
-        const ch = s[i];
-        if (ch === "\\" && !inCode && i + 1 < s.length && s[i + 1] === "|") {
-          cur += "|";
-          i++;
-          continue;
-        }
-        if (ch === "`") {
-          inCode = !inCode;
-          cur += ch;
-          continue;
-        }
-        if (ch === "|" && !inCode) {
-          cells.push(cur.trim());
-          cur = "";
-          continue;
-        }
-        cur += ch;
-      }
-      cells.push(cur.trim());
-      return cells;
-    }
-
-    function parseTableAlignments(line) {
-      const s = String(line || "").trim();
-      if (!s.includes("-") || !/^\|?[\s:|-]+\|?$/.test(s)) return null;
-      const cols = splitTableRow(s);
-      if (cols.length === 0) return null;
-      const aligns = [];
-      for (const col of cols) {
-        if (!/^:?-{3,}:?$/.test(col)) return null;
-        if (col.startsWith(":") && col.endsWith(":")) aligns.push("center");
-        else if (col.endsWith(":")) aligns.push("right");
-        else aligns.push("left");
-      }
-      return aligns;
     }
 
     function applyInlineStyles(escapedText) {
@@ -5874,7 +6240,7 @@
             <div>
               ${replyBanner}
               <div class="action-line">
-                <span class="action-text"><span class="action-sender${mentionCls}"${senderMentionAttrs} style="color:${col};font-weight:700;font-style:normal;">* ${esc(displayName)}</span> ${renderMarkdown(meMatch[1])}</span>
+                <span class="action-text"><span class="action-sender${mentionCls}"${senderMentionAttrs} style="color:${col};font-weight:700;font-style:normal;">* ${esc(displayName)}</span> ${renderMarkdown(meMatch[1], { inline: true })}</span>
                 ${secBadges}
                 <span class="ts">${fmtTime(m.ts)}</span>
                 ${toolsHtml}

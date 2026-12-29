@@ -137,7 +137,8 @@ function readCursors() {
 
 function writeCursors(map) {
   const tmp = `${cursorFile}.tmp.${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(map, null, 2));
+  fs.writeFileSync(tmp, JSON.stringify(map, null, 2), { mode: 0o600 });
+  fs.chmodSync(tmp, 0o600);
   fs.renameSync(tmp, cursorFile);
 }
 

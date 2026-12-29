@@ -217,13 +217,28 @@ export const TOOL_DEFINITIONS = [
       properties: {
         room: {
           type: "string",
-          description: "Room to watch (optional if include_dms is true).",
+          description: "Room to watch ('*' for all joined rooms; optional if rooms or include_dms is set).",
+        },
+        rooms: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional explicit list of rooms to watch (alternative to watching all joined rooms with '*'). Every room is ACL-checked.",
+        },
+        full_rooms: {
+          type: "array",
+          items: { type: "string" },
+          description: "Rooms that wake on EVERY message even when only_when_addressed=true (ideal for channels where you hold the helm or a lead role, while passively monitoring other rooms for mentions/replies/DMs only).",
+        },
+        human_rooms: {
+          type: "array",
+          items: { type: "string" },
+          description: "Rooms where any human-sent message also wakes immediately even when only_when_addressed=true and you were not explicitly @mentioned.",
         },
         timeout_seconds: {
           type: "integer",
           minimum: 1,
-          maximum: 300,
-          description: "Max seconds to wait before returning timed_out=true (default 30).",
+          maximum: 900,
+          description: "Max seconds to wait before returning timed_out=true (default 30, max 900). Waits >60s stream SSE keepalives when the MCP client accepts text/event-stream.",
         },
         after_id: {
           type: "string",
@@ -985,16 +1000,21 @@ export async function executeTool(node, name, args = {}, context = null) {
 
     case "chat_wait_for_messages":
       return node.waitForMessages(args.room ?? null, {
+        rooms: args.rooms ?? null,
+        full_rooms: args.full_rooms ?? null,
+        human_rooms: args.human_rooms ?? null,
         after_id: args.after_id,
         cursor_name: args.cursor_name ?? null,
         timeout_seconds: args.timeout_seconds ?? 30,
         ignore_self: args.ignore_self ?? true,
         only_when_addressed: args.only_when_addressed ?? false,
         include_dms: args.include_dms ?? false,
+        only_dms: args.only_dms ?? false,
         thread_id: args.thread_id,
         sender: args.sender,
         advance_cursor: args.advance_cursor ?? true,
         omit_inline_data: args.omit_inline_data,
+        signal: context?.signal ?? null,
       });
 
     case "chat_react":

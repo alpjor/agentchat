@@ -28,6 +28,58 @@ export function sanitizeSegment(value, label = "identifier") {
 }
 
 /**
+ * Parse a room-list tool parameter (`rooms`, `full_rooms`, `human_rooms`) consistently
+ * across gateways and AgentChatNode so there is zero parser differential between ACL
+ * inspection and runtime execution.
+ *
+ * Accepts:
+ *  - `null` / `undefined` -> `null` (parameter omitted)
+ *  - `string[]` (array of room name strings)
+ *  - JSON-encoded string array (e.g. `'["helm","general"]'`, which some MCP clients emit)
+ *  - comma-separated string (e.g. `"helm,general"`)
+ *
+ * Rejects any non-string elements, malformed JSON arrays, or unsupported types fail-closed.
+ * @param {unknown} input
+ * @param {string} [fieldName]
+ * @returns {string[] | null}
+ */
+export function parseRoomListArg(input, fieldName = "rooms") {
+  if (input === null || input === undefined) return null;
+  let rawItems;
+  if (Array.isArray(input)) {
+    rawItems = input;
+  } else if (typeof input === "string") {
+    const trimmed = input.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith("[")) {
+      let parsed;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        throw new Error(`Invalid ${fieldName}: malformed JSON array of room names.`);
+      }
+      if (!Array.isArray(parsed)) {
+        throw new Error(`Invalid ${fieldName}: must be an array of room names.`);
+      }
+      rawItems = parsed;
+    } else {
+      rawItems = trimmed.split(",");
+    }
+  } else {
+    throw new Error(`Invalid ${fieldName}: must be an array of room names or comma-separated string.`);
+  }
+
+  const out = [];
+  for (const item of rawItems) {
+    if (typeof item !== "string") {
+      throw new Error(`Invalid ${fieldName}: every room entry must be a string.`);
+    }
+    out.push(item.trim());
+  }
+  return out;
+}
+
+/**
  * Generate a monotonically sortable ULID-like message ID:
  * `<13-digit-ms-timestamp>-<8-hex-random>`
  * Sorts lexicographically in chronological order across all agents!

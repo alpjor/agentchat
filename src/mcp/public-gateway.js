@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { sanitizeSegment } from "../protocol.js";
+import { parseRoomListArg, sanitizeSegment } from "../protocol.js";
 
 const ALLOWED_METHODS = new Set(["POST", "GET", "DELETE"]);
 const BLOCKED_TOOLS = new Set(["chat_create_room"]);
@@ -153,6 +153,8 @@ export class PublicMcpGateway {
           }
         });
       });
+      // Disable Node's default 300s requestTimeout so long chat_wait_for_messages SSE waits succeed
+      this.server.requestTimeout = 0;
 
       this.server.once("error", reject);
       this.server.listen(this.port, this.host, () => {
@@ -242,10 +244,25 @@ export class PublicMcpGateway {
       }
       const parsed = JSON.parse(fs.readFileSync(this.agentAclFile, "utf8"));
       const agentsMap = parsed?.agents && typeof parsed.agents === "object" ? parsed.agents : parsed;
+      const roomMembers = new Map();
+      if (parsed?.room_acls && typeof parsed.room_acls === "object") {
+        for (const [rawRoom, cfg] of Object.entries(parsed.room_acls)) {
+          if (!cfg || typeof cfg !== "object" || !Array.isArray(cfg.allowed_members)) continue;
+          try {
+            const cleanRoom = sanitizeSegment(rawRoom, "room");
+            roomMembers.set(
+              cleanRoom,
+              new Set(cfg.allowed_members.map((m) => sanitizeSegment(String(m || "").trim(), "agent")))
+            );
+          } catch {
+            // skip invalid
+          }
+        }
+      }
       const map = new Map();
       if (agentsMap && typeof agentsMap === "object") {
         for (const [rawId, entry] of Object.entries(agentsMap)) {
-          if (!entry || typeof entry !== "object") continue;
+          if (rawId === "room_acls" || !entry || typeof entry !== "object") continue;
           let aid;
           try {
             aid = sanitizeSegment(rawId, "agent");
@@ -258,7 +275,10 @@ export class PublicMcpGateway {
               const s = String(r || "").trim();
               if (!s) continue;
               try {
-                allowedRooms.add(sanitizeSegment(s, "room"));
+                const cleanRoom = sanitizeSegment(s, "room");
+                const members = roomMembers.get(cleanRoom);
+                if (members && !members.has(aid)) continue;
+                allowedRooms.add(cleanRoom);
               } catch {
                 // skip invalid
               }
@@ -442,8 +462,8 @@ export class PublicMcpGateway {
         };
       }
 
-      if (ROOM_SCOPED_TOOLS.has(toolName) && args.room !== undefined && args.room !== null) {
-        const rawRoom = String(args.room).trim();
+      if (ROOM_SCOPED_TOOLS.has(toolName)) {
+        const rawRoom = args.room !== undefined && args.room !== null ? String(args.room).trim() : "";
         if (rawRoom && rawRoom !== "*") {
           let cleanRoom;
           try {
@@ -457,6 +477,31 @@ export class PublicMcpGateway {
               id,
               reason: `Access denied: agent "${agentId}" is not permitted in room "#${cleanRoom}".`,
             };
+          }
+        }
+        for (const listField of ["rooms", "full_rooms", "human_rooms"]) {
+          if (args[listField] === undefined || args[listField] === null) continue;
+          let parsedItems;
+          try {
+            parsedItems = parseRoomListArg(args[listField], listField);
+          } catch (err) {
+            return { ok: false, id, reason: err.message };
+          }
+          for (const rawItem of parsedItems || []) {
+            if (!rawItem || rawItem === "*") continue;
+            let cleanItem;
+            try {
+              cleanItem = sanitizeSegment(rawItem, "room");
+            } catch {
+              return { ok: false, id, reason: `Invalid room name "${rawItem}" in ${listField}.` };
+            }
+            if (!allowedRooms.has(cleanItem)) {
+              return {
+                ok: false,
+                id,
+                reason: `Access denied: agent "${agentId}" is not permitted in room "#${cleanItem}".`,
+              };
+            }
           }
         }
       }

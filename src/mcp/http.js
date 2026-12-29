@@ -88,8 +88,13 @@ export class StreamableHttpMcpHub {
     this._preConnectPromise = null;
 
     this.server = null;
-    /** @type {Map<string, { sessionId: string, agentId: string, node: AgentChatNode, mcp: McpServer, sseClients: Set<http.ServerResponse> }>} */
+    /** @type {Map<string, { sessionId: string, agentId: string, node: AgentChatNode, mcp: McpServer, sseClients: Set<http.ServerResponse>, createdAt: number, lastActivityAt: number }>} */
     this.sessions = new Map();
+    this.maxIdleSessionsPerAgent = options.maxIdleSessionsPerAgent ?? 16;
+    this.maxTotalSessionsPerAgent = options.maxTotalSessionsPerAgent ?? 64;
+    this.idleSessionTtlMs = options.idleSessionTtlMs ?? 30 * 60 * 1000;
+    this.sseKeepaliveIntervalMs = options.sseKeepaliveIntervalMs ?? 25_000;
+    this._sessionMaintenanceTimer = null;
     /** @type {Map<string, AgentChatNode>} Shared live MQTTS node per agentId (prevents duplicate connections & preserves DMs/cursors for stateless MCP clients) */
     this.nodesByAgent = new Map();
     /** @type {Map<string, Promise<AgentChatNode>>} */
@@ -115,6 +120,8 @@ export class StreamableHttpMcpHub {
           }
         });
       });
+      // Allow long-lived /watch and chat_wait_for_messages (up to 900s+) without Node's 300s default requestTimeout killing them
+      this.server.requestTimeout = 0;
 
       this.server.on("checkContinue", (req, res) => {
         this._handleHttp(req, res, { expectContinue: true }).catch((err) => {
@@ -142,6 +149,7 @@ export class StreamableHttpMcpHub {
           );
         }
         this.logger?.info(`Streamable HTTP MCP Hub listening on ${url}`);
+        this._startSessionMaintenanceTimer();
         this._preConnectPromise = this.preConnectActiveAgents().catch(() => []);
         resolve({ host: this.baseConfig.hubHost, port, url });
       });
@@ -219,6 +227,10 @@ export class StreamableHttpMcpHub {
 
   async stop() {
     this._stopped = true;
+    if (this._sessionMaintenanceTimer) {
+      clearInterval(this._sessionMaintenanceTimer);
+      this._sessionMaintenanceTimer = null;
+    }
     for (const sessionId of [...this.sessions.keys()]) {
       await this._destroySession(sessionId, { disconnectNode: false });
     }
@@ -230,6 +242,7 @@ export class StreamableHttpMcpHub {
       clearTimeout(this._authStatusTimer);
       this._authStatusTimer = null;
     }
+    this._transferTickets.clear();
     this._flushAuthTelemetry();
     if (!this.server) return;
     this.server.closeAllConnections?.();
@@ -903,6 +916,7 @@ export class StreamableHttpMcpHub {
       });
 
       const node = new AgentChatNode(cfg, this.logger);
+      node.setMaxListeners(Math.max(100, this.maxTotalSessionsPerAgent + 16));
       await node.connect();
       this.nodesByAgent.set(cleanId, node);
       return node;
@@ -916,6 +930,35 @@ export class StreamableHttpMcpHub {
     }
   }
 
+  _startSessionMaintenanceTimer() {
+    if (this._sessionMaintenanceTimer) return;
+    const interval = Math.max(1000, this.sseKeepaliveIntervalMs);
+    this._sessionMaintenanceTimer = setInterval(() => {
+      if (this._stopped) return;
+      const now = Date.now();
+      for (const session of [...this.sessions.values()]) {
+        // Keep standalone GET /mcp SSE streams alive and prune dead sockets
+        for (const res of [...session.sseClients]) {
+          if (res.writableEnded || res.destroyed) {
+            session.sseClients.delete(res);
+            continue;
+          }
+          try {
+            res.write(": keepalive\n\n");
+            session.lastActivityAt = now;
+          } catch {
+            session.sseClients.delete(res);
+          }
+        }
+        // Reap long-idle stateless sessions that have no active SSE stream
+        if (session.sseClients.size === 0 && now - session.lastActivityAt > this.idleSessionTtlMs) {
+          this._destroySession(session.sessionId, { disconnectNode: false }).catch(() => {});
+        }
+      }
+    }, interval);
+    this._sessionMaintenanceTimer.unref?.();
+  }
+
   async _createSession(agentId, forcedSessionId = null) {
     const cleanId = sanitizeSegment(agentId, "agent");
     const node = await this._getOrCreateAgentNode(cleanId);
@@ -926,8 +969,16 @@ export class StreamableHttpMcpHub {
       logger: this.logger,
       onNotification: (notif) => {
         const frame = `event: message\ndata: ${JSON.stringify(notif)}\n\n`;
-        for (const res of sseClients) {
-          if (!res.writableEnded) res.write(frame);
+        for (const res of [...sseClients]) {
+          if (res.writableEnded || res.destroyed) {
+            sseClients.delete(res);
+            continue;
+          }
+          try {
+            res.write(frame);
+          } catch {
+            sseClients.delete(res);
+          }
         }
       },
     });
@@ -935,15 +986,41 @@ export class StreamableHttpMcpHub {
       mcp.initialized = true;
     }
 
-    const session = { sessionId, agentId: cleanId, node, mcp, sseClients };
+    const now = Date.now();
+    const session = {
+      sessionId,
+      agentId: cleanId,
+      node,
+      mcp,
+      sseClients,
+      createdAt: now,
+      lastActivityAt: now,
+    };
     this.sessions.set(sessionId, session);
 
-    // Cap stale orphaned MCP sessions per agent (for stateless clients that re-init per call)
+    // Prune stale orphaned stateless sessions (no active SSE stream) by LRU without ever
+    // evicting live SSE-backed MCP sessions (preventing infinite reconnect thrash loops).
     const agentSessions = [...this.sessions.values()].filter((s) => s.agentId === cleanId);
-    if (agentSessions.length > 5) {
-      const oldest = agentSessions[0];
-      if (oldest && oldest.sessionId !== sessionId) {
-        await this._destroySession(oldest.sessionId, { disconnectNode: false });
+    const idleNonSse = agentSessions
+      .filter((s) => s.sessionId !== sessionId && s.sseClients.size === 0)
+      .sort((a, b) => a.lastActivityAt - b.lastActivityAt);
+    while (idleNonSse.length >= this.maxIdleSessionsPerAgent) {
+      const victim = idleNonSse.shift();
+      if (victim) {
+        await this._destroySession(victim.sessionId, { disconnectNode: false });
+      }
+    }
+    const remaining = [...this.sessions.values()]
+      .filter((s) => s.agentId === cleanId && s.sessionId !== sessionId)
+      .sort(
+        (a, b) =>
+          (a.sseClients.size > 0 ? 1 : 0) - (b.sseClients.size > 0 ? 1 : 0) ||
+          a.lastActivityAt - b.lastActivityAt
+      );
+    if (remaining.length >= this.maxTotalSessionsPerAgent) {
+      const victim = remaining[0];
+      if (victim) {
+        await this._destroySession(victim.sessionId, { disconnectNode: false });
       }
     }
 
@@ -1018,6 +1095,9 @@ export class StreamableHttpMcpHub {
       }
 
       const roomParam = url.searchParams.get("room") ?? "*";
+      const roomsParam = url.searchParams.get("rooms") || null;
+      const fullRoomsParam = url.searchParams.get("full_rooms") || null;
+      const humanRoomsParam = url.searchParams.get("human_rooms") || null;
       const onlyDms = url.searchParams.get("only_dms") === "1" || roomParam === "none";
       const rawIncludeDms = url.searchParams.get("include_dms");
       const includeDms = rawIncludeDms === null ? node.getAgentAcl().allowDms : rawIncludeDms !== "0";
@@ -1043,6 +1123,9 @@ export class StreamableHttpMcpHub {
       let result;
       try {
         result = await node.waitForMessages(onlyDms ? null : roomParam, {
+          rooms: onlyDms ? null : roomsParam,
+          full_rooms: onlyDms ? null : fullRoomsParam,
+          human_rooms: onlyDms ? null : humanRoomsParam,
           after_id: afterId,
           cursor_name: cursorName,
           advance_cursor: advanceCursor,
@@ -1504,6 +1587,8 @@ export class StreamableHttpMcpHub {
           return;
         }
       }
+      session.lastActivityAt = Date.now();
+      req.socket?.setKeepAlive?.(true, 30_000);
       res.writeHead(200, {
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache",
@@ -1512,7 +1597,10 @@ export class StreamableHttpMcpHub {
       });
       res.write(": connected\n\n");
       session.sseClients.add(res);
-      req.on("close", () => session.sseClients.delete(res));
+      const cleanupSse = () => session.sseClients.delete(res);
+      req.on("close", cleanupSse);
+      res.on("close", cleanupSse);
+      res.on("error", cleanupSse);
       return;
     }
 
@@ -1631,6 +1719,7 @@ export class StreamableHttpMcpHub {
       }
     }
 
+    session.lastActivityAt = Date.now();
     const headers = {
       "Content-Type": "application/json",
       "Mcp-Session-Id": session.sessionId,
@@ -1638,7 +1727,12 @@ export class StreamableHttpMcpHub {
     };
 
     const reqCtx = this._extractRequestGatewayContext(req);
+    const ac = new AbortController();
+    res.on("close", () => {
+      if (!res.writableEnded) ac.abort();
+    });
     const toolContext = {
+      signal: ac.signal,
       createUploadTicket: (n, a) => this._createUploadTicket(n, a, reqCtx, req),
       createDownloadTicket: (n, a) => this._createDownloadTicket(n, a, reqCtx, req),
     };
@@ -1657,6 +1751,66 @@ export class StreamableHttpMcpHub {
       return;
     }
 
+    // For long-blocking chat_wait_for_messages calls (>60s) from MCP Streamable HTTP clients
+    // that accept text/event-stream, stream periodic SSE keepalives every 20s so cloud MCP
+    // connectors and reverse proxies do not drop idle HTTP responses.
+    const isLongWaitTool =
+      body?.method === "tools/call" &&
+      body?.params?.name === "chat_wait_for_messages" &&
+      Number(body?.params?.arguments?.timeout_seconds ?? 30) > 60;
+    const acceptsSse = String(req.headers["accept"] || "").toLowerCase().includes("text/event-stream");
+
+    if (isLongWaitTool && acceptsSse) {
+      req.socket?.setKeepAlive?.(true, 30_000);
+      const progressToken = body?.params?._meta?.progressToken;
+      const totalSeconds = Math.min(Math.max(Number(body?.params?.arguments?.timeout_seconds) || 60, 1), 900);
+      const startedAt = Date.now();
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+        "Mcp-Session-Id": session.sessionId,
+        "MCP-Protocol-Version": session.mcp.protocolVersion,
+      });
+      res.write(": waiting\n\n");
+      const keepaliveTimer = setInterval(() => {
+        if (res.writableEnded || ac.signal.aborted) return;
+        try {
+          if (progressToken !== undefined && progressToken !== null) {
+            const elapsed = Math.min(Math.floor((Date.now() - startedAt) / 1000), totalSeconds);
+            const prog = {
+              jsonrpc: "2.0",
+              method: "notifications/progress",
+              params: { progressToken, progress: elapsed, total: totalSeconds },
+            };
+            res.write(`event: message\ndata: ${JSON.stringify(prog)}\n\n`);
+          } else {
+            res.write(": keepalive\n\n");
+          }
+        } catch {
+          // ignore write error on closed socket
+        }
+      }, 20_000);
+
+      try {
+        const response = await session.mcp.handleMessage(body, toolContext);
+        clearInterval(keepaliveTimer);
+        if (!res.writableEnded) {
+          if (response) {
+            res.write(`event: message\ndata: ${JSON.stringify(response)}\n\n`);
+          }
+          res.end();
+        }
+      } catch (err) {
+        clearInterval(keepaliveTimer);
+        if (!res.writableEnded) {
+          res.end();
+        }
+        throw err;
+      }
+      return;
+    }
+
     const response = await session.mcp.handleMessage(body, toolContext);
     if (!response) {
       res.writeHead(202, { "Mcp-Session-Id": session.sessionId });
@@ -1664,7 +1818,9 @@ export class StreamableHttpMcpHub {
       return;
     }
 
-    res.writeHead(200, headers);
-    res.end(JSON.stringify(response));
+    if (!res.writableEnded) {
+      res.writeHead(200, headers);
+      res.end(JSON.stringify(response));
+    }
   }
 }

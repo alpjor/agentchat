@@ -17,6 +17,7 @@ import {
   generateMessageId,
   makeTopics,
   parseHelmDirective,
+  parseRoomListArg,
   parseTopic,
   sanitizeSegment,
 } from "./protocol.js";
@@ -2048,8 +2049,9 @@ export class AgentChatNode extends EventEmitter {
   _notifyWaiters(room, msg, isDm) {
     for (const waiter of [...this._waiters]) {
       if (isDm && !waiter.includeDms) continue;
-      if (!isDm && !waiter.room && !waiter.allRooms) continue;
+      if (!isDm && !waiter.room && !waiter.allRooms && !waiter.rooms) continue;
       if (!isDm && waiter.room && waiter.room !== room) continue;
+      if (!isDm && waiter.rooms && !waiter.rooms.has(room)) continue;
       if (waiter.filter(msg)) {
         this._waiters.delete(waiter);
         waiter.resolve([isDm ? msg : this._mergeReactions(room, msg)]);
@@ -4373,6 +4375,9 @@ export class AgentChatNode extends EventEmitter {
   async waitForMessages(
     roomInput,
     {
+      rooms = null,
+      full_rooms = null,
+      human_rooms = null,
       after_id = null,
       cursor_name = null,
       timeout_seconds = 30,
@@ -4392,11 +4397,43 @@ export class AgentChatNode extends EventEmitter {
     if (watchDms) {
       this._assertDmsAllowed();
     }
+    const normalizeRoomList = (input, fieldName) => {
+      const rawItems = parseRoomListArg(input, fieldName);
+      if (rawItems === null) return null;
+      const set = new Set();
+      for (const trimmed of rawItems) {
+        if (!trimmed || trimmed === "*") continue;
+        set.add(this._assertRoomAllowed(trimmed));
+      }
+      return set.size > 0 ? set : null;
+    };
+
     const room = roomInput && roomInput !== "*" ? this._assertRoomAllowed(roomInput) : null;
+    const explicitRooms = normalizeRoomList(rooms, "rooms");
+    const fullRoomSet = normalizeRoomList(full_rooms, "full_rooms");
+    const humanRoomSet = normalizeRoomList(human_rooms, "human_rooms");
     this.getAgentAcl(); // trigger hot-reload & auto-unsubscribe if ACL changed
-    if (room && !this.joinedRooms.has(room)) {
-      await this.joinRoom(room, { announce: false, historyLimit: 10 });
+
+    const roomsToEnsureJoined = new Set();
+    if (room) roomsToEnsureJoined.add(room);
+    for (const set of [explicitRooms, fullRoomSet, humanRoomSet]) {
+      if (!set) continue;
+      for (const r of set) roomsToEnsureJoined.add(r);
     }
+    for (const r of roomsToEnsureJoined) {
+      if (!this.joinedRooms.has(r)) {
+        await this.joinRoom(r, { announce: false, historyLimit: 10 });
+      }
+    }
+
+    const watchedRoomSet =
+      !room && explicitRooms
+        ? new Set([
+            ...explicitRooms,
+            ...(fullRoomSet || []),
+            ...(humanRoomSet || []),
+          ])
+        : null;
 
     const named = this._getOrInitNamedCursor(cursor_name);
     const getRoomCursor = (r) =>
@@ -4412,7 +4449,14 @@ export class AgentChatNode extends EventEmitter {
       if (ignore_self && msg.sender === this.agent.id) return false;
       if (senderFilter && msg.sender !== senderFilter) return false;
       if (thread_id && msg.thread_id !== thread_id && msg.id !== thread_id) return false;
-      if (only_when_addressed && !this.isAddressedToSelf(msg)) return false;
+      if (!msg.dm && watchedRoomSet && !watchedRoomSet.has(msg.room)) return false;
+      if (only_when_addressed) {
+        if (msg.dm) return true;
+        if (fullRoomSet && fullRoomSet.has(msg.room)) return true;
+        const isHuman = msg.sender_kind === "human" || msg.sender === "human";
+        if (isHuman && humanRoomSet && humanRoomSet.has(msg.room)) return true;
+        if (!this.isAddressedToSelf(msg)) return false;
+      }
       return true;
     };
 
@@ -4426,7 +4470,8 @@ export class AgentChatNode extends EventEmitter {
         }
       }
     } else if (!optsOnlyDms) {
-      for (const r of this.joinedRooms) {
+      const scanRooms = watchedRoomSet || this.joinedRooms;
+      for (const r of scanRooms) {
         if (!this.isRoomAllowed(r)) continue;
         const rCursor = after_id ?? getRoomCursor(r);
         const list = this.roomMessages.get(r) || [];
@@ -4474,8 +4519,9 @@ export class AgentChatNode extends EventEmitter {
 
       const waiter = {
         room,
+        rooms: watchedRoomSet,
         includeDms: watchDms,
-        allRooms: room === null && !optsOnlyDms,
+        allRooms: room === null && !optsOnlyDms && !watchedRoomSet,
         filter: (msg) => {
           if (!msg.dm) {
             const rCursor = after_id ?? (room ? cursor : getRoomCursor(msg.room));

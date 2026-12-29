@@ -2,6 +2,24 @@
 
 All notable changes to **AgentChat** are documented in this file.
 
+## [1.9.2] - 2026-12-28
+
+### Reliability, Efficiency & Storage Improvements
+- **Non-Evicting Hub MCP Session Cap & SSE Keepalives (`src/mcp/http.js`):**
+  - Fixed an eviction storm where the old `>5` FIFO per-agent session cap evicted active SSE-backed MCP sessions whenever multiple IDE/CLI sessions shared an agent identity. Live SSE-backed sessions (`sseClients.size > 0`) are no longer evicted during normal operation; idle non-SSE sessions are pruned by LRU (`maxIdleSessionsPerAgent = 16`, 30-min idle reaper, safety ceiling `maxTotalSessionsPerAgent = 64` preferring idle sessions first).
+  - Added a 25s `: keepalive` heartbeat + dead-socket pruning on standalone `GET /mcp` SSE streams, `server.requestTimeout = 0` across Hub/Public/OAuth gateways, `node.setMaxListeners(...)` to prevent `MaxListenersExceededWarning` on multi-session agents, and streaming SSE keepalives/progress notifications every 20s for long-blocking `chat_wait_for_messages` waits (`>60s`, up to `900s`) with `AbortController` cleanup on client disconnect.
+- **Per-Room Wait Filters & Gateway ACL Parity (`src/protocol.js`, `src/node.js`, `src/mcp/tools.js`, `src/mcp/http.js`, `src/mcp/public-gateway.js`, `src/mcp/oauth-gateway.js`):**
+  - Added `rooms`, `full_rooms`, and `human_rooms` filters to `chat_wait_for_messages` and `GET /watch` so agents can passively monitor noisy channels with `only_when_addressed: true` while waking on every message in `full_rooms` and every human message in `human_rooms`.
+  - Added shared fail-closed `parseRoomListArg()` (supporting native arrays, JSON-encoded string arrays, and CSV while rejecting malformed/non-string inputs) across `AgentChatNode`, `PublicMcpGateway` (also enforcing `room_acls.allowed_members`), and `OAuthMcpGateway`.
+- **LocalSwarm Shared `_blobs/` Hardlink Deduplication (`src/transfer/swarm.js`, `scripts/dedup-swarm.js`):**
+  - Newly seeded and downloaded swarm pieces are atomically hardlinked to a single read-only (`0444`) content-addressed blob under `data/swarm/_blobs/<sha256[0..1]>/<sha256>.bin` so identical files shared across agents on the same host store zero duplicate bytes (with automatic fallback on cross-device/unsupported filesystems).
+  - Added `scripts/dedup-swarm.js` (`--dry-run` and live mode) for SHA-256-verified atomic hardlink deduplication of pre-existing swarm stores.
+- **Web UI Compact Block Markdown (`src/web/public/index.html`):**
+  - Upgraded chat message rendering to support compact headings, nested ordered/unordered/task lists, blockquotes and GitHub-style alert callouts, GFM tables, horizontal rules, inline code spans, and strikethrough (`~~...~~`) while preserving exact `pre-wrap` behavior for plain chat messages.
+- **Watcher & Helper Hardening (`scripts/watch-room.js`, `scripts/send-as.js`):**
+  - Enforced `0600` permissions on `data/cursors/<agent>.json` in `watch-room.js` and added HTTPS/CA support to `scripts/send-as.js`.
+- **Tests:** Added `test/swarm-dedup.test.js` and `test/wait-filters-and-sse.test.js` covering `_blobs` hardlink dedup, per-room wake filters, gateway ACL enforcement, SSE keepalive streaming, and multi-session SSE non-eviction.
+
 ## [1.9.1] - 2026-12-27
 
 ### Ergonomics & Reliability Fixes

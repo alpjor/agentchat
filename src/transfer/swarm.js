@@ -211,6 +211,10 @@ export class LocalSwarm extends EventEmitter {
     this.topicPrefix = options.topicPrefix ?? DEFAULT_TOPIC_PREFIX;
     this.topics = makeTopics(this.topicPrefix);
     this.storageDir = path.resolve(options.storageDir);
+    this.sharedBlobsDir =
+      options.sharedBlobsDir === false
+        ? null
+        : path.resolve(options.sharedBlobsDir || path.join(path.dirname(this.storageDir), "_blobs"));
     this.bindHost = options.bindHost ?? "127.0.0.1";
     this.announceHost = options.announceHost ?? this.bindHost;
     this.requestedPort = options.port ?? 0;
@@ -252,6 +256,55 @@ export class LocalSwarm extends EventEmitter {
 
   _piecePath(infohash, index) {
     return path.join(this.storageDir, infohash, "pieces", `${index}.bin`);
+  }
+
+  _sharedBlobPath(pieceSha256) {
+    if (!this.sharedBlobsDir || !/^[a-f0-9]{64}$/.test(String(pieceSha256 || ""))) return null;
+    return path.join(this.sharedBlobsDir, pieceSha256.slice(0, 2), `${pieceSha256}.bin`);
+  }
+
+  /**
+   * Persist an immutable, SHA-256-verified piece atomically. When `sharedBlobsDir` is enabled,
+   * stores a single read-only copy in `_blobs/<h[0..1]>/<h>.bin` and hardlinks `destPath` to it
+   * so identical swarm files across agents on the same host share one inode (zero duplicate bytes).
+   * Never mutates an existing file in place.
+   */
+  _persistPieceSync(destPath, bytes, pieceSha256) {
+    const tmpDest = `${destPath}.tmp.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
+    const blobPath = this._sharedBlobPath(pieceSha256);
+    if (blobPath) {
+      try {
+        const blobDir = path.dirname(blobPath);
+        fs.mkdirSync(blobDir, { recursive: true });
+        if (!fs.existsSync(blobPath)) {
+          const tmpBlob = `${blobPath}.tmp.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
+          fs.writeFileSync(tmpBlob, bytes, { mode: 0o444 });
+          try {
+            fs.linkSync(tmpBlob, blobPath);
+          } catch (err) {
+            if (err?.code !== "EEXIST") throw err;
+          } finally {
+            try {
+              fs.unlinkSync(tmpBlob);
+            } catch {}
+          }
+        }
+        fs.linkSync(blobPath, tmpDest);
+        fs.renameSync(tmpDest, destPath);
+        return;
+      } catch {
+        try {
+          fs.unlinkSync(tmpDest);
+        } catch {}
+        // Fall back to standalone atomic write on cross-device / unsupported filesystems
+      }
+    }
+    fs.writeFileSync(tmpDest, bytes);
+    fs.renameSync(tmpDest, destPath);
+  }
+
+  async _persistPieceAsync(destPath, bytes, pieceSha256) {
+    this._persistPieceSync(destPath, bytes, pieceSha256);
   }
 
   _loadLocalStore() {
@@ -536,8 +589,9 @@ export class LocalSwarm extends EventEmitter {
     try {
       if (size === 0) {
         const empty = Buffer.alloc(0);
-        pieceHashes.push(sha256Hex(empty));
-        await fs.promises.writeFile(path.join(stagingPiecesDir, "0.bin"), empty);
+        const h = sha256Hex(empty);
+        pieceHashes.push(h);
+        await this._persistPieceAsync(path.join(stagingPiecesDir, "0.bin"), empty, h);
       } else {
         fh = await fs.promises.open(resolved, "r");
         const buf = Buffer.allocUnsafe(pSize);
@@ -553,8 +607,9 @@ export class LocalSwarm extends EventEmitter {
           }
           const slice = buf.subarray(0, filled);
           wholeHasher.update(slice);
-          pieceHashes.push(sha256Hex(slice));
-          await fs.promises.writeFile(path.join(stagingPiecesDir, `${pieceIndex}.bin`), slice);
+          const h = sha256Hex(slice);
+          pieceHashes.push(h);
+          await this._persistPieceAsync(path.join(stagingPiecesDir, `${pieceIndex}.bin`), slice, h);
           offset += filled;
           pieceIndex++;
           if (filled === 0) break;
@@ -677,7 +732,7 @@ export class LocalSwarm extends EventEmitter {
     const piecesDir = path.join(itemDir, "pieces");
     fs.mkdirSync(piecesDir, { recursive: true });
     for (let i = 0; i < pieces.length; i++) {
-      fs.writeFileSync(this._piecePath(infohash, i), pieces[i]);
+      this._persistPieceSync(this._piecePath(infohash, i), pieces[i], pieceHashes[i]);
     }
     fs.writeFileSync(path.join(itemDir, "manifest.json"), JSON.stringify(manifest, null, 2));
 
@@ -983,7 +1038,7 @@ export class LocalSwarm extends EventEmitter {
                 this.logger?.warn(lastErr.message);
                 continue; // Failover to next peer!
               }
-              fs.writeFileSync(this._piecePath(hash, pieceIndex), bytes);
+              this._persistPieceSync(this._piecePath(hash, pieceIndex), bytes, actualHash);
               have.add(pieceIndex);
               peerStats[peer.agent] = (peerStats[peer.agent] || 0) + 1;
               fetched = true;

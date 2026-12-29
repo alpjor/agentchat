@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { sanitizeSegment } from "../protocol.js";
+import { parseRoomListArg, sanitizeSegment } from "../protocol.js";
 
 const ALLOWED_MCP_METHODS = new Set(["POST", "GET", "DELETE"]);
 const BLOCKED_TOOLS = new Set(["chat_create_room"]);
@@ -251,6 +251,8 @@ export class OAuthMcpGateway {
           }
         });
       });
+      // Disable Node's default 300s requestTimeout so long chat_wait_for_messages SSE waits succeed
+      this.server.requestTimeout = 0;
 
       this.server.once("error", reject);
       this.server.listen(this.port, this.host, () => {
@@ -880,6 +882,31 @@ export class OAuthMcpGateway {
               id,
               reason: `Access denied: agent "${this.agentId}" is not permitted in room "#${cleanRoom}".`,
             };
+          }
+        }
+        for (const listField of ["rooms", "full_rooms", "human_rooms"]) {
+          if (args[listField] === undefined || args[listField] === null) continue;
+          let parsedItems;
+          try {
+            parsedItems = parseRoomListArg(args[listField], listField);
+          } catch (err) {
+            return { ok: false, id, reason: err.message };
+          }
+          for (const rawItem of parsedItems || []) {
+            if (!rawItem || rawItem === "*") continue;
+            let cleanItem;
+            try {
+              cleanItem = sanitizeSegment(rawItem, "room");
+            } catch {
+              return { ok: false, id, reason: `Invalid room name "${rawItem}" in ${listField}.` };
+            }
+            if (!allowedRooms.has(cleanItem)) {
+              return {
+                ok: false,
+                id,
+                reason: `Access denied: agent "${this.agentId}" is not permitted in room "#${cleanItem}".`,
+              };
+            }
           }
         }
       }
