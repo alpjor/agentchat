@@ -15,6 +15,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { readAclFile } from "../src/acl-file.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DATA_DIR = path.resolve(__dirname, "..", "data");
@@ -70,21 +71,30 @@ const exactMentionRe = new RegExp(
 const aclFilePath = path.join(dataDir, "agent-acl.json");
 let aclCache = { mtimeMs: -1, doc: null };
 
+/** Returns `null` with no ACL file, or `false` when it is broken and no earlier version was loaded. */
 function loadAclDoc() {
+  let mtimeMs = -1;
   try {
-    const st = fs.statSync(aclFilePath);
-    if (aclCache.mtimeMs === st.mtimeMs) return aclCache.doc;
-    const doc = JSON.parse(fs.readFileSync(aclFilePath, "utf8"));
-    aclCache = { mtimeMs: st.mtimeMs, doc };
-    return doc;
+    mtimeMs = fs.statSync(aclFilePath).mtimeMs;
+    if (aclCache.mtimeMs === mtimeMs) return aclCache.doc;
   } catch {
-    return null;
+    // Missing or unreadable: readAclFile() below tells the two apart
   }
+  try {
+    aclCache = { mtimeMs, doc: readAclFile(aclFilePath) };
+  } catch (err) {
+    if (aclCache.doc === null) {
+      console.error(`Cannot load ${aclFilePath} (${err.message}); ignoring all rooms until it is fixed`);
+      aclCache.doc = false;
+    }
+  }
+  return aclCache.doc;
 }
 
 function isRoomAllowedForAgent(room) {
   const doc = loadAclDoc();
-  if (!doc || typeof doc !== "object") return true;
+  if (doc === false) return false;
+  if (!doc) return true;
   const agentsMap = doc.agents && typeof doc.agents === "object" ? doc.agents : doc;
   const entry = agentId !== "room_acls" ? agentsMap?.[agentId] : null;
   if (entry && typeof entry === "object" && Array.isArray(entry.allowed_rooms)) {
