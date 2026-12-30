@@ -1,7 +1,7 @@
 /**
  * Runs the same ACL scenarios against the embedded broker and, when
- * AGENTCHAT_TEST_MOSQUITTO=1, against a real Mosquitto container using
- * deploy/mosquitto/{mosquitto.conf,acl.conf}. Needs Docker:
+ * AGENTCHAT_TEST_MOSQUITTO=1, against a real Mosquitto container started from
+ * deploy/mosquitto/docker-compose.yml. Needs Docker Compose:
  *
  *   npm run test:mosquitto
  */
@@ -17,7 +17,6 @@ import { EmbeddedMqttBroker } from "../src/broker/dev-broker.js";
 import { MqttClient } from "../src/mqtt/client.js";
 
 const MOSQUITTO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../deploy/mosquitto");
-const IMAGE = process.env.AGENTCHAT_MOSQUITTO_IMAGE || "eclipse-mosquitto:2";
 const P = "agentchat/v1";
 
 // [publisher, topic, reader, should the reader receive it?]
@@ -96,19 +95,25 @@ async function startEmbedded() {
 }
 
 async function startMosquitto() {
-  const docker = (...args) => execFileSync("docker", args, { encoding: "utf8", stdio: "pipe" }).trim();
-  const user = `${process.getuid()}:${process.getgid()}`; // the cert files are readable only by their owner
-  const id = docker(
-    "run", "--detach", "--user", user, "--publish", "127.0.0.1::8883",
-    "--tmpfs", `/mosquitto/data:uid=${process.getuid()}`,
-    "--volume", `${MOSQUITTO_DIR}/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro`,
-    "--volume", `${MOSQUITTO_DIR}/acl.conf:/mosquitto/config/acl.conf:ro`,
-    "--volume", `${certsDir}:/mosquitto/certs:ro`,
-    IMAGE
+  // Run the shipped Compose file from tmpDir, next to certs/, on a free port
+  for (const file of ["docker-compose.yml", "mosquitto.conf", "acl.conf"]) {
+    fs.copyFileSync(path.join(MOSQUITTO_DIR, file), path.join(tmpDir, file));
+  }
+  const project = path.basename(tmpDir).toLowerCase();
+  fs.writeFileSync(
+    path.join(tmpDir, "docker-compose.override.yml"),
+    `services:\n  mosquitto:\n    container_name: ${project}\n    ports: !override ["127.0.0.1::8883"]\n`
   );
-  const stop = () => docker("rm", "--force", "--volumes", id);
+  const compose = (...args) =>
+    execFileSync("docker", ["compose", "--project-name", project, ...args], {
+      cwd: tmpDir,
+      encoding: "utf8",
+      stdio: "pipe",
+    }).trim();
+  const stop = () => compose("down", "--volumes");
   try {
-    const url = `mqtts://${docker("port", id, "8883/tcp").split("\n")[0]}`;
+    compose("up", "--detach", "mosquitto");
+    const url = `mqtts://${compose("port", "mosquitto", "8883")}`;
     for (let attempt = 1; ; attempt++) {
       const probe = makeClient(url, "claude");
       try {
@@ -117,7 +122,7 @@ async function startMosquitto() {
         return { url, stop };
       } catch (err) {
         if (attempt === 40) {
-          const logs = execFileSync("sh", ["-c", `docker logs ${id} 2>&1 | tail -20`], { encoding: "utf8" });
+          const logs = compose("logs", "--tail", "20");
           throw new Error(`Mosquitto did not start: ${err.message}\n${logs}`);
         }
         await sleep(250);

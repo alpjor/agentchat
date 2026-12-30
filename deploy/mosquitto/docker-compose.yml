@@ -1,14 +1,34 @@
 services:
+  # Mosquitto runs as its own user and cannot read the owner-only files in ./certs, so
+  # copy the three it needs into a volume it owns. ca.key and client keys stay out of it.
+  mosquitto-certs:
+    image: eclipse-mosquitto:2
+    user: root
+    restart: "no"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        cp /in/ca.crt /in/server.crt /in/server.key /out/
+        chown -R mosquitto:mosquitto /out
+        chmod 700 /out
+        chmod 600 /out/server.key
+    volumes:
+      - ./certs:/in:ro
+      - mosquitto_certs:/out
+
   mosquitto:
     image: eclipse-mosquitto:2
     container_name: agentchat-mosquitto
     restart: unless-stopped
+    depends_on:
+      mosquitto-certs:
+        condition: service_completed_successfully
     ports:
       - "8883:8883"
     volumes:
       - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - ./acl.conf:/mosquitto/config/acl.conf:ro
-      - ./certs:/mosquitto/certs:ro
+      - mosquitto_certs:/mosquitto/certs:ro
       - mosquitto_data:/mosquitto/data
 
   archiver:
@@ -48,5 +68,6 @@ services:
       - archiver_data:/data
 
 volumes:
+  mosquitto_certs:
   mosquitto_data:
   archiver_data:
