@@ -113,6 +113,7 @@ export class AgentChatNode extends EventEmitter {
           kind: this.agent.kind,
           status: "offline",
           reason: "lwt_disconnect",
+          client_id: config.clientId,
           ts: new Date().toISOString(),
         }),
         qos: 1,
@@ -183,6 +184,8 @@ export class AgentChatNode extends EventEmitter {
     this._chunkUploads = new Map();
     /** Rolling 1-hour uploaded byte ledger for anti-abuse quota enforcement */
     this._chunkUploadQuotaWindow = [];
+    this._disconnecting = false;
+    this._lastStatusSelfHealAt = 0;
 
     // Out-of-band P2P local swarm (using MQTTS as the tracker plane)
     this.swarm =
@@ -606,6 +609,7 @@ export class AgentChatNode extends EventEmitter {
   }
 
   async connect() {
+    this._disconnecting = false;
     const info = await this.mqtt.connect();
     const subs = [
       this.topics.agentStatusWildcard(),
@@ -665,6 +669,7 @@ export class AgentChatNode extends EventEmitter {
   }
 
   async disconnect() {
+    this._disconnecting = true;
     await this._cleanupAllChunkUploads().catch(() => {});
     if (this.swarm) {
       await this.swarm.stop().catch(() => {});
@@ -688,6 +693,7 @@ export class AgentChatNode extends EventEmitter {
             kind: this.agent.kind,
             status: "offline",
             reason: "clean_disconnect",
+            client_id: this.config.clientId,
             ...(this.agent.kind === "human" ? { global_helm: this.globalHelm || null } : {}),
             ts: new Date().toISOString(),
           },
@@ -716,6 +722,7 @@ export class AgentChatNode extends EventEmitter {
         role: this.agent.role,
         kind: this.agent.kind,
         status: "online",
+        client_id: this.config.clientId,
         e2e_alg: E2E_ALGORITHM,
         e2e_pubkey: this.e2e?.publicKeyB64 || null,
         e2e_key_fp: this.e2e?.fingerprint || null,
@@ -1077,6 +1084,40 @@ export class AgentChatNode extends EventEmitter {
       case "agent_status": {
         this.globalAgents.set(parsed.agent, { ...data, agent: parsed.agent });
         this.emit("agentStatus", { ...data, agent: parsed.agent });
+        // Self-heal if a stale/previous connection's LWT or delayed clean_disconnect
+        // clobbered our own retained status with "offline" while we are live and connected.
+        if (
+          parsed.agent === this.agent.id &&
+          data.status !== "online" &&
+          this.mqtt.connected &&
+          !this._disconnecting
+        ) {
+          const nowMs = Date.now();
+          if (nowMs - this._lastStatusSelfHealAt >= 1000) {
+            this._lastStatusSelfHealAt = nowMs;
+            this.logger?.warn(
+              `Self-healing clobbered offline status for "${this.agent.id}" (reason=${data.reason || "unknown"}, foreign_client=${data.client_id || "unknown"})`
+            );
+            this._publishOnlineStatus().catch(() => {});
+            for (const r of this.joinedRooms) {
+              this.mqtt
+                .publish(
+                  this.topics.roomPresencePublish(r, this.agent.id),
+                  {
+                    agent: this.agent.id,
+                    display_name: this.agent.displayName,
+                    model: this.agent.model,
+                    role: this.agent.role,
+                    kind: this.agent.kind,
+                    status: "listening",
+                    joined_at: new Date().toISOString(),
+                  },
+                  { qos: 1, retain: true }
+                )
+                .catch(() => {});
+            }
+          }
+        }
         // Cryptographically ACL-bound global helm (only CN=human can write agents/human/status).
         // LWT offline payloads omit `global_helm`, so an LWT disconnect never wipes an active global helm.
         if (

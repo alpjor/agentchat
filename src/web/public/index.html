@@ -455,6 +455,13 @@
       color: #cbd5e1;
       white-space: normal;
     }
+    .msg-body .chat-md-quote.chat-md-multiquote {
+      padding: 8px 12px;
+      border: 1px solid rgba(96, 165, 250, 0.22);
+      border-left: 3px solid var(--accent);
+      background: rgba(15, 23, 42, 0.55);
+      border-radius: 6px;
+    }
     .msg-body .chat-md-quote > *:first-child { margin-top: 0; }
     .msg-body .chat-md-quote > *:last-child { margin-bottom: 0; }
     .msg-body .chat-md-quote.md-alert-warning,
@@ -2814,24 +2821,52 @@
       return null;
     }
 
+    function extractInlineCodeSpans(escaped, preserved) {
+      let out = "";
+      let i = 0;
+      while (i < escaped.length) {
+        if (escaped[i] !== "`") {
+          out += escaped[i++];
+          continue;
+        }
+        let openEnd = i;
+        while (openEnd < escaped.length && escaped[openEnd] === "`") openEnd++;
+        const tickLen = openEnd - i;
+        let search = openEnd;
+        let matchStart = -1;
+        while (search < escaped.length && escaped[search] !== "\n") {
+          if (escaped[search] === "`") {
+            let runEnd = search;
+            while (runEnd < escaped.length && escaped[runEnd] === "`") runEnd++;
+            if (runEnd - search === tickLen) {
+              matchStart = search;
+              break;
+            }
+            search = runEnd;
+          } else {
+            search++;
+          }
+        }
+        if (matchStart !== -1 && matchStart > openEnd) {
+          let code = escaped.slice(openEnd, matchStart);
+          if (code.length >= 2 && code[0] === " " && code[code.length - 1] === " " && /[^ ]/.test(code)) {
+            code = code.slice(1, -1);
+          }
+          const idx = preserved.length;
+          preserved.push(`<code>${code}</code>`);
+          out += `@@PRESERVED_${idx}@@`;
+          i = matchStart + tickLen;
+        } else {
+          out += escaped.slice(i, openEnd);
+          i = openEnd;
+        }
+      }
+      return out;
+    }
+
     function renderChatInline(text, { jumboEmoji = false, roomSet = null } = {}) {
       const preserved = [];
-      let html = esc(text);
-      html = html.replace(/```([^`\n]+)```/g, (_, code) => {
-        const idx = preserved.length;
-        preserved.push(`<code>${code.trim()}</code>`);
-        return `@@PRESERVED_${idx}@@`;
-      });
-      html = html.replace(/``([^`\n]+(?:`[^`\n]+)*)``/g, (_, code) => {
-        const idx = preserved.length;
-        preserved.push(`<code>${code.trim()}</code>`);
-        return `@@PRESERVED_${idx}@@`;
-      });
-      html = html.replace(/`([^`\n]+)`/g, (_, code) => {
-        const idx = preserved.length;
-        preserved.push(`<code>${code}</code>`);
-        return `@@PRESERVED_${idx}@@`;
-      });
+      let html = extractInlineCodeSpans(esc(text), preserved);
       // Safe Markdown links: [label](https://...) — strictly http:/https:, opens in new tab with noopener/noreferrer
       html = html.replace(
         /\[([^\]\n]+)\]\((https?:\/\/(?:[^\s<>"'`()]|\([^\s<>"'`()]*\))+)\)/gi,
@@ -2931,6 +2966,7 @@
         if (/^\s{0,3}(`{3,}|~{3,})/.test(l)) return true;
         if (/^\s{0,3}#{1,6}\s+/.test(l)) return true;
         if (hrRe.test(l)) return true;
+        if (/^\s{0,3}>>>(?:[ \t]|$)/.test(l)) return true;
         if (/^\s{0,3}>\s?/.test(l)) return true;
         if (/^\s*(?:[-*+]|\d{1,9}\.)\s+/.test(l)) return true;
         if (idx + 1 < lines.length && l.includes("|") && parseTableAlignments(lines[idx + 1])) return true;
@@ -2991,6 +3027,45 @@
           hasBlockSyntax = true;
           blocks.push({ kind: "block", html: `<hr class="chat-md-hr" />` });
           i++;
+          continue;
+        }
+
+        // Multi-line rendered Markdown quote block: `>>>` ... `<<<` (or to EOF, Discord-style)
+        const multiQuoteMatch = /^\s{0,3}>>>(?:[ \t]+(.*))?$/.exec(line);
+        if (multiQuoteMatch) {
+          hasBlockSyntax = true;
+          const qLines = [];
+          const firstInline = (multiQuoteMatch[1] || "").trim();
+          if (firstInline) qLines.push(firstInline);
+          i++;
+          let inFenceChar = null;
+          let inFenceLen = 0;
+          while (i < lines.length) {
+            const cur = lines[i];
+            if (!inFenceChar && /^\s{0,3}<<<\s*$/.test(cur)) {
+              i++;
+              break;
+            }
+            if (!inFenceChar) {
+              const fm = /^\s{0,3}(`{3,}|~{3,})([^\n]*)$/.exec(cur);
+              if (fm && !(fm[1][0] === "`" && fm[2].includes(fm[1]))) {
+                inFenceChar = fm[1][0];
+                inFenceLen = fm[1].length;
+              }
+            } else {
+              const closeFenceRe = new RegExp(`^\\s{0,3}${inFenceChar}{${inFenceLen},}\\s*$`);
+              if (closeFenceRe.test(cur)) {
+                inFenceChar = null;
+                inFenceLen = 0;
+              }
+            }
+            qLines.push(cur);
+            i++;
+          }
+          const inner = depth < 3
+            ? renderChatBlocks(qLines.join("\n"), opts, depth + 1)
+            : `<div class="chat-md-p">${renderChatInline(qLines.join("\n"), inlineNoJumbo)}</div>`;
+          blocks.push({ kind: "block", html: `<blockquote class="chat-md-quote chat-md-multiquote">${inner}</blockquote>` });
           continue;
         }
 
@@ -8527,7 +8602,7 @@
             edgeTouch = { mode: "close", x: t.clientX, y: t.clientY, ts: Date.now() };
             return;
           }
-          if (t.clientX <= 36 && !e.target?.closest?.(".topbar-right, .channel-members, .quick-mentions, pre, .chat-code-block")) {
+          if (t.clientX <= 36 && !e.target?.closest?.(".topbar-right, .channel-members, .quick-mentions, pre, .chat-code-block, .chat-md-table-wrap")) {
             edgeTouch = { mode: "open", x: t.clientX, y: t.clientY, ts: Date.now() };
           } else {
             edgeTouch = null;

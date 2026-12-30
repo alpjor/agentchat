@@ -99,7 +99,10 @@ export class StreamableHttpMcpHub {
     this.nodesByAgent = new Map();
     /** @type {Map<string, Promise<AgentChatNode>>} */
     this._connectingNodes = new Map();
+    /** @type {Map<string, Promise<void>>} */
+    this._disconnectingNodes = new Map();
     this._tokensFileCache = { path: null, mtimeMs: -1, data: null };
+    this._tokensFileError = "";
     this._authTelemetry = new Map();
     this._authStatusTimer = null;
     /** @type {Map<string, any>} Single-use short-lived out-of-band file transfer tickets */
@@ -168,7 +171,8 @@ export class StreamableHttpMcpHub {
     if (!fs.existsSync(stateDir)) return [];
 
     const liveAuth = this._loadLiveAuthConfig();
-    const { agentTokenEntries, agentsMap, allowHuman } = liveAuth;
+    const { agentTokenEntries, agentsMap, allowHuman, tokensFileBroken } = liveAuth;
+    if (tokensFileBroken) return [];
     const hasAgentTokens = Object.keys(agentTokenEntries || {}).length > 0;
 
     let files = [];
@@ -238,6 +242,10 @@ export class StreamableHttpMcpHub {
       await node.disconnect().catch(() => {});
     }
     this.nodesByAgent.clear();
+    if (this._disconnectingNodes.size > 0) {
+      await Promise.allSettled([...this._disconnectingNodes.values()]);
+      this._disconnectingNodes.clear();
+    }
     if (this._authStatusTimer) {
       clearTimeout(this._authStatusTimer);
       this._authStatusTimer = null;
@@ -277,18 +285,54 @@ export class StreamableHttpMcpHub {
     return { token: "", source: "none" };
   }
 
+  /**
+   * Hot-load `hub-tokens.json` by mtimeMs.
+   * Missing file (`ENOENT`) returns `{ data: null, broken: false }`.
+   * If the file exists but cannot be read or is not a JSON object, keep the last
+   * good cached tokens if previously loaded, or return `{ data: null, broken: true }`
+   * so `_authorizeRequest()` fails closed instead of falling back to localhost unauth.
+   */
   _readHubTokensFile(filePath) {
-    if (!filePath) return null;
+    if (!filePath) return { data: null, broken: false };
+    let mtimeMs = -1;
     try {
-      const st = fs.statSync(filePath);
-      if (this._tokensFileCache.path === filePath && this._tokensFileCache.mtimeMs === st.mtimeMs) {
-        return this._tokensFileCache.data;
+      mtimeMs = fs.statSync(filePath).mtimeMs;
+      if (this._tokensFileCache.path === filePath && this._tokensFileCache.mtimeMs === mtimeMs) {
+        return { data: this._tokensFileCache.data, broken: false };
       }
-      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-      this._tokensFileCache = { path: filePath, mtimeMs: st.mtimeMs, data: parsed };
-      return parsed;
     } catch {
-      return null;
+      // Missing or unreadable: readFileSync below distinguishes ENOENT from real errors
+    }
+    try {
+      let text;
+      try {
+        text = fs.readFileSync(filePath, "utf8");
+      } catch (err) {
+        if (err.code === "ENOENT") {
+          this._tokensFileCache = { path: filePath, mtimeMs: -1, data: null };
+          this._tokensFileError = "";
+          return { data: null, broken: false };
+        }
+        throw err;
+      }
+      const parsed = JSON.parse(text);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("expected a JSON object");
+      }
+      this._tokensFileCache = { path: filePath, mtimeMs, data: parsed };
+      this._tokensFileError = "";
+      return { data: parsed, broken: false };
+    } catch (err) {
+      const prev = this._tokensFileCache.path === filePath ? this._tokensFileCache.data : null;
+      if (this._tokensFileError !== err.message) {
+        this._tokensFileError = err.message;
+        this.logger?.error(
+          `Cannot load ${filePath} (${err.message}); ` +
+            (prev ? "keeping the last good Hub tokens" : "denying all Hub requests until fixed")
+        );
+      }
+      if (prev) return { data: prev, broken: false };
+      return { data: null, broken: true };
     }
   }
 
@@ -397,7 +441,7 @@ export class StreamableHttpMcpHub {
     }
 
     // Load dedicated chmod 600 hub-tokens.json store (supports zero-downtime staged rollout)
-    const fileData = this._readHubTokensFile(tokensFile);
+    const { data: fileData, broken: tokensFileBroken } = this._readHubTokensFile(tokensFile);
     if (fileData && typeof fileData === "object") {
       if (fileData.mode === "staged" || fileData.mode === "strict") {
         enforcementMode = fileData.mode;
@@ -427,7 +471,15 @@ export class StreamableHttpMcpHub {
       }
     }
 
-    return { hubToken, agentTokenEntries, agentsMap, allowHuman, allowQueryToken, enforcementMode };
+    return {
+      hubToken,
+      agentTokenEntries,
+      agentsMap,
+      allowHuman,
+      allowQueryToken,
+      enforcementMode,
+      tokensFileBroken,
+    };
   }
 
   _isAgentPermittedOnHub(cleanId, agentsMap, allowHuman) {
@@ -458,10 +510,20 @@ export class StreamableHttpMcpHub {
       allowHuman,
       allowQueryToken,
       enforcementMode,
+      tokensFileBroken,
     } = this._loadLiveAuthConfig();
     const { token: presented, source } = this._extractPresentedToken(req, url, allowQueryToken);
     const hasAgentTokens = Object.keys(agentTokenEntries).length > 0;
     const requestedClean = requestedRawAgent ? sanitizeSegment(requestedRawAgent, "agent") : null;
+
+    if (tokensFileBroken) {
+      if (requestedClean) this._recordAuthTelemetry(requestedClean, "rejected", source);
+      return {
+        ok: false,
+        status: 401,
+        error: "Unauthorized — Hub token store is unreadable or malformed; refusing requests until fixed.",
+      };
+    }
 
     if (source === "query_disallowed") {
       if (requestedClean) this._recordAuthTelemetry(requestedClean, "rejected", source);
@@ -845,6 +907,12 @@ export class StreamableHttpMcpHub {
     if (inflight) return inflight;
 
     const promise = (async () => {
+      // Wait for any in-flight disconnect of the previous node for this agent so
+      // its trailing "offline" retained status cannot clobber the new node's "online" status.
+      const pendingDisconnect = this._disconnectingNodes.get(cleanId);
+      if (pendingDisconnect) {
+        await pendingDisconnect.catch(() => {});
+      }
       const extra = this.resolveAgentOverrides ? this.resolveAgentOverrides(cleanId) : {};
       // Hot-reload agent entry from config file if present, and auto-discover
       // <certsDir>/<agentId>.{crt,key} for newly minted agents without restarting Hub
@@ -1040,9 +1108,21 @@ export class StreamableHttpMcpHub {
     const remainingForAgent = [...this.sessions.values()].some(
       (s) => s.agentId === session.agentId
     );
-    if (disconnectNode && !remainingForAgent) {
+    if (
+      disconnectNode &&
+      !remainingForAgent &&
+      this.nodesByAgent.get(session.agentId) === session.node
+    ) {
       this.nodesByAgent.delete(session.agentId);
-      await session.node.disconnect().catch(() => {});
+      const disconnectPromise = Promise.resolve(session.node.disconnect())
+        .catch(() => {})
+        .finally(() => {
+          if (this._disconnectingNodes.get(session.agentId) === disconnectPromise) {
+            this._disconnectingNodes.delete(session.agentId);
+          }
+        });
+      this._disconnectingNodes.set(session.agentId, disconnectPromise);
+      await disconnectPromise;
     }
     this.logger?.info(`Closed MCP session ${sessionId} for agent "${session.agentId}"`);
   }

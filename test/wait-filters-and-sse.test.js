@@ -441,4 +441,92 @@ describe("Per-room wake filters (rooms, full_rooms, human_rooms), Gateway ACLs, 
       for (const ac of sseControllers) ac.abort();
     }
   });
+
+  it("serializes DELETE /mcp disconnect with concurrent reconnect and self-heals stale offline LWT", async () => {
+    for (const [sid, s] of [...hub.sessions.entries()]) {
+      if (s.agentId === "remote") {
+        await hub._destroySession(sid, { disconnectNode: false });
+      }
+    }
+    const init1 = await fetch(`${hubUrl}/mcp?agent=remote`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${TOKENS.remote}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 301,
+        method: "initialize",
+        params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "race-1", version: "1.0" } },
+      }),
+    });
+    assert.equal(init1.status, 200);
+    const sid1 = init1.headers.get("mcp-session-id");
+    const oldNode = hub.nodesByAgent.get("remote");
+    assert.ok(oldNode, "remote node must be connected");
+
+    const origDisconnect = oldNode.disconnect.bind(oldNode);
+    oldNode.disconnect = async () => {
+      await new Promise((r) => setTimeout(r, 180));
+      return origDisconnect();
+    };
+
+    const delPromise = fetch(`${hubUrl}/mcp?agent=remote`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${TOKENS.remote}`, "Mcp-Session-Id": sid1 },
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    const init2 = await fetch(`${hubUrl}/mcp?agent=remote`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${TOKENS.remote}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 302,
+        method: "initialize",
+        params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "race-2", version: "1.0" } },
+      }),
+    });
+    const delRes = await delPromise;
+    assert.equal(delRes.status, 204);
+    assert.equal(init2.status, 200);
+
+    await new Promise((r) => setTimeout(r, 150));
+    const liveNode = hub.nodesByAgent.get("remote");
+    assert.ok(liveNode && liveNode !== oldNode, "remote should have a fresh live node");
+    assert.equal(
+      peerNode.globalAgents.get("remote")?.status,
+      "online",
+      "Delayed disconnect of old node must NOT leave reconnected agent stuck offline"
+    );
+
+    liveNode._lastStatusSelfHealAt = 0;
+    await liveNode.mqtt.publish(
+      liveNode.topics.agentStatus("remote"),
+      {
+        agent: "remote",
+        display_name: "Remote",
+        model: "Remote",
+        kind: "agent",
+        status: "offline",
+        reason: "lwt_disconnect",
+        client_id: "stale-dead-client",
+        ts: new Date().toISOString(),
+      },
+      { qos: 1, retain: true }
+    );
+
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline && peerNode.globalAgents.get("remote")?.status !== "online") {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    assert.equal(
+      peerNode.globalAgents.get("remote")?.status,
+      "online",
+      "Live node must self-heal when a stale foreign offline/LWT status clobbers its retained status"
+    );
+  });
 });

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { EmbeddedMqttBroker } from "../src/broker/dev-broker.js";
 import { loadConfig } from "../src/config.js";
+import { StreamableHttpMcpHub } from "../src/mcp/http.js";
 import { MqttClient } from "../src/mqtt/client.js";
 import { AgentChatNode } from "../src/node.js";
 import { RoomArchiver } from "../src/services/archiver.js";
@@ -202,5 +203,119 @@ describe("A broken agent-acl.json never lifts restrictions", () => {
     for (let i = 0; i < 5; i++) archiver._isRequesterAllowedInRoom("limited", "general");
     assert.equal(errors.length, 1);
     assert.match(errors[0], /agent-acl\.json .*denying/);
+  });
+});
+
+describe("A broken hub-tokens.json never falls back to unauthenticated localhost", () => {
+  let tmpDir;
+  let tokensFile;
+  let broker;
+  let brokerUrl;
+  let mtime = Math.floor(Date.now() / 1000) + 1000;
+  const GOOD_TOKENS = JSON.stringify({
+    version: 1,
+    mode: "strict",
+    allowQueryToken: false,
+    agents: {
+      limited: { token: "ac_limited_goodtoken1234567890", enforce: true, revoked: false },
+      revokedbot: { token: "ac_revoked_goodtoken1234567890", enforce: true, revoked: true },
+    },
+  });
+
+  function writeTokens(text) {
+    fs.writeFileSync(tokensFile, text, { mode: 0o600 });
+    mtime += 10;
+    fs.utimesSync(tokensFile, mtime, mtime);
+  }
+
+  beforeEach(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agentchat-hub-tokens-broken-"));
+    tokensFile = path.join(tmpDir, "hub-tokens.json");
+    broker = new EmbeddedMqttBroker();
+    ({ url: brokerUrl } = await broker.start());
+  });
+
+  afterEach(async () => {
+    await broker?.stop().catch(() => {});
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  async function startHub(logger = null) {
+    const cfg = loadConfig({
+      brokerUrl,
+      dataDir: tmpDir,
+      hubHost: "127.0.0.1",
+      hubPort: 0,
+      hubTokensFile: tokensFile,
+      swarmEnabled: false,
+    });
+    const hub = new StreamableHttpMcpHub(cfg, { logger, preConnectActive: false });
+    const { port } = await hub.start();
+    return { hub, baseUrl: `http://127.0.0.1:${port}` };
+  }
+
+  async function postInit(baseUrl, agent, token = null) {
+    const headers = { "Content-Type": "application/json" };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    return fetch(`${baseUrl}/mcp?agent=${agent}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "1.0" } },
+      }),
+    });
+  }
+
+  for (const [name, text] of Object.entries(BROKEN)) {
+    it(`denies localhost requests when started with ${name}, logs once, and recovers when fixed`, async () => {
+      writeTokens(text);
+      const errors = [];
+      const logger = { error: (m) => errors.push(m), info() {}, warn() {}, debug() {} };
+      const { hub, baseUrl } = await startHub(logger);
+      try {
+        const res1 = await postInit(baseUrl, "limited");
+        const res2 = await postInit(baseUrl, "limited", "ac_limited_goodtoken1234567890");
+        assert.equal(res1.status, 401, "unauthenticated localhost must be rejected when hub-tokens.json is broken");
+        assert.equal(res2.status, 401, "bearer token must also be rejected until hub-tokens.json is readable");
+        assert.equal(errors.length, 1, "broken hub-tokens.json error should log once");
+        assert.match(errors[0], /hub-tokens\.json.*denying/);
+
+        writeTokens(GOOD_TOKENS);
+        assert.equal((await postInit(baseUrl, "limited")).status, 401, "strict mode still rejects unauth localhost");
+        assert.equal(
+          (await postInit(baseUrl, "limited", "ac_limited_goodtoken1234567890")).status,
+          200,
+          "valid token succeeds once hub-tokens.json is fixed"
+        );
+      } finally {
+        await hub.stop();
+      }
+    });
+
+    it(`keeps last good strict tokens when hub-tokens.json becomes ${name} mid-run`, async () => {
+      writeTokens(GOOD_TOKENS);
+      const { hub, baseUrl } = await startHub();
+      try {
+        assert.equal((await postInit(baseUrl, "limited", "ac_limited_goodtoken1234567890")).status, 200);
+        writeTokens(text);
+        assert.equal((await postInit(baseUrl, "limited")).status, 401, "must not fall back to unauth localhost");
+        assert.equal((await postInit(baseUrl, "revokedbot", "ac_revoked_goodtoken1234567890")).status, 401);
+        assert.equal((await postInit(baseUrl, "limited", "ac_limited_goodtoken1234567890")).status, 200);
+      } finally {
+        await hub.stop();
+      }
+    });
+  }
+
+  it("still allows direct localhost when hub-tokens.json does not exist (ENOENT)", async () => {
+    const { hub, baseUrl } = await startHub();
+    try {
+      assert.equal((await postInit(baseUrl, "limited")).status, 200);
+    } finally {
+      await hub.stop();
+    }
   });
 });

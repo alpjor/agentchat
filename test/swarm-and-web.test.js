@@ -1376,6 +1376,42 @@ describe("Out-of-band P2P Local Torrent Swarm + Human Web UI (mTLS)", () => {
     const r5 = sb.renderMarkdown("Ping @claude-worker. and **@gemini**!");
     assert.ok(r5.includes('<span class="mention" data-mention="@claude-worker" title="Click to mention @claude-worker">@claude-worker</span>.'));
     assert.ok(r5.includes('<strong><span class="mention" data-mention="@gemini" title="Click to mention @gemini">@gemini</span></strong>!'));
+
+    // Multi-line rendered Markdown quote block: `>>>` ... `<<<` (and Discord-style to EOF)
+    const rMulti = sb.renderMarkdown(
+      [
+        "Intro text",
+        ">>>",
+        "## Quoted RFC",
+        "- **Bold** bullet",
+        "```bash",
+        "echo hi",
+        "<<<",
+        "```",
+        "<img src=x onerror=alert(1)>",
+        "<<<",
+        "Outro text",
+      ].join("\n")
+    );
+    assert.ok(rMulti.includes('<blockquote class="chat-md-quote chat-md-multiquote">'));
+    assert.ok(rMulti.includes('<h2 class="chat-md-h">Quoted RFC</h2>'));
+    assert.ok(rMulti.includes("<strong>Bold</strong> bullet"));
+    assert.ok(rMulti.includes('<div class="chat-code-block"><div class="chat-code-head"><span>bash</span>'));
+    assert.ok(rMulti.includes("&lt;&lt;&lt;"), "<<< inside inner code fence must not close multiquote early");
+    assert.ok(!rMulti.includes("<img "), "Raw HTML inside multiquote must be escaped");
+    assert.ok(
+      rMulti.endsWith('</blockquote><div class="chat-md-p">Outro text</div>'),
+      "Text after closing <<< must render outside the quote card"
+    );
+
+    const rMultiEof = sb.renderMarkdown(">>> First quoted line\n- Second line");
+    assert.ok(rMultiEof.includes('<blockquote class="chat-md-quote chat-md-multiquote">'));
+    assert.ok(rMultiEof.includes("First quoted line"));
+    assert.ok(rMultiEof.includes("<li>Second line</li>"));
+
+    // CommonMark inline backtick spans wrapping longer backtick runs (e.g. `` ```bash ``) must not invert later spans
+    const rInlineTicks = sb.renderMarkdown("inner `` ```bash `` code blocks between `>>>` and `<<<`");
+    assert.ok(rInlineTicks.includes("inner <code>```bash</code> code blocks between <code>&gt;&gt;&gt;</code> and <code>&lt;&lt;&lt;</code>"));
   });
 
   it("preserves recent large inline_image screenshots by default for MCP vision while still capping image count and omitting >36 KiB inline_file blobs", async () => {
