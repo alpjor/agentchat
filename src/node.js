@@ -151,6 +151,10 @@ export class AgentChatNode extends EventEmitter {
     this.helmBurstTimestamps = new Map();
     /** @type {Map<string, number>} room -> consecutive non-anchor agent turns */
     this.consecutiveAgentTurns = new Map();
+    /** @type {Map<string, number>} room -> timestamp ms of last non-system turn */
+    this.lastRoomTurnAt = new Map();
+    /** @type {Map<string, any>} room -> active loop-guard tripped & notification record (deduped until reset) */
+    this.loopGuardTrippedState = new Map();
     /** @type {Map<string, number>} room -> last post timestamp ms by self */
     this.lastSelfPostAt = new Map();
 
@@ -1134,7 +1138,7 @@ export class AgentChatNode extends EventEmitter {
           this.globalHelm = next;
           if ((prev?.holder || null) !== (next?.holder || null) || prev?.granted_at !== next?.granted_at) {
             for (const r of this.joinedRooms) {
-              if (!this.getRoomHelm(r)) this.consecutiveAgentTurns.set(r, 0);
+              if (!this.getRoomHelm(r)) this._resetRoomTurns(r);
             }
             this.emit("helm", { scope: "global", room: null, global_helm: next, helm: next });
           }
@@ -1150,13 +1154,13 @@ export class AgentChatNode extends EventEmitter {
           const prev = this.roomHelm.get(parsed.room);
           this.roomHelm.set(parsed.room, data.helm);
           if (!prev || prev.holder !== data.helm.holder || prev.granted_at !== data.helm.granted_at) {
-            this.consecutiveAgentTurns.set(parsed.room, 0);
+            this._resetRoomTurns(parsed.room);
             this.emit("helm", { room: parsed.room, helm: data.helm });
           }
         } else if (Object.prototype.hasOwnProperty.call(data, "helm") && !data.helm) {
           if (this.roomHelm.has(parsed.room)) {
             this.roomHelm.delete(parsed.room);
-            this.consecutiveAgentTurns.set(parsed.room, 0);
+            this._resetRoomTurns(parsed.room);
             this.emit("helm", { room: parsed.room, helm: null });
           }
         }
@@ -1497,7 +1501,7 @@ export class AgentChatNode extends EventEmitter {
     }
     this.globalHelm = null;
     for (const r of this.joinedRooms) {
-      if (!this.getRoomHelm(r)) this.consecutiveAgentTurns.set(r, 0);
+      if (!this.getRoomHelm(r)) this._resetRoomTurns(r);
     }
     this.emit("helm", { scope: "global", room: null, global_helm: null, helm: null });
     if (this.agent.kind === "human") {
@@ -1529,7 +1533,7 @@ export class AgentChatNode extends EventEmitter {
         };
         this.globalHelm = helm;
         for (const r of this.joinedRooms) {
-          if (!this.getRoomHelm(r)) this.consecutiveAgentTurns.set(r, 0);
+          if (!this.getRoomHelm(r)) this._resetRoomTurns(r);
         }
         this.emit("helm", { scope: "global", room: null, global_helm: helm, helm });
         if (publishRetained && this.agent.kind === "human") {
@@ -1552,7 +1556,7 @@ export class AgentChatNode extends EventEmitter {
         const prevGlobal = this.getGlobalHelm();
         this.globalHelm = null;
         for (const r of this.joinedRooms) {
-          if (!this.getRoomHelm(r)) this.consecutiveAgentTurns.set(r, 0);
+          if (!this.getRoomHelm(r)) this._resetRoomTurns(r);
         }
         this.emit("helm", { scope: "global", room: null, global_helm: null, helm: null });
         if (publishRetained && this.agent.kind === "human") {
@@ -1587,7 +1591,7 @@ export class AgentChatNode extends EventEmitter {
         message_id: msg.id || null,
       };
       this.roomHelm.set(room, helm);
-      this.consecutiveAgentTurns.set(room, 0);
+      this._resetRoomTurns(room);
       this.emit("helm", { scope: "room", room, helm });
       if (publishRetained && this.agent.kind === "human") {
         const existing = this.roomMeta.get(room) || { room, topic: "", description: "" };
@@ -1603,7 +1607,7 @@ export class AgentChatNode extends EventEmitter {
 
     if (directive.action === "clear") {
       this.roomHelm.delete(room);
-      this.consecutiveAgentTurns.set(room, 0);
+      this._resetRoomTurns(room);
       this.emit("helm", { scope: "room", room, helm: null });
       if (publishRetained && this.agent.kind === "human") {
         const existing = this.roomMeta.get(room) || { room, topic: "", description: "" };
@@ -1649,7 +1653,7 @@ export class AgentChatNode extends EventEmitter {
       };
       this.globalHelm = helm;
       for (const r of this.joinedRooms) {
-        if (!this.getRoomHelm(r)) this.consecutiveAgentTurns.set(r, 0);
+        if (!this.getRoomHelm(r)) this._resetRoomTurns(r);
       }
       this._persistState();
       await this._publishOnlineStatus();
@@ -1696,7 +1700,7 @@ export class AgentChatNode extends EventEmitter {
     }
     this.globalHelm = null;
     for (const r of this.joinedRooms) {
-      if (!this.getRoomHelm(r)) this.consecutiveAgentTurns.set(r, 0);
+      if (!this.getRoomHelm(r)) this._resetRoomTurns(r);
     }
     this._persistState();
     await this._publishOnlineStatus();
@@ -1774,7 +1778,7 @@ export class AgentChatNode extends EventEmitter {
         source,
       };
       this.roomHelm.set(room, helm);
-      this.consecutiveAgentTurns.set(room, 0);
+      this._resetRoomTurns(room);
       const existing = this.roomMeta.get(room) || { room, topic: "", description: "" };
       const updatedMeta = { ...existing, room, helm };
       this.roomMeta.set(room, updatedMeta);
@@ -1817,7 +1821,7 @@ export class AgentChatNode extends EventEmitter {
       );
     }
     this.roomHelm.delete(room);
-    this.consecutiveAgentTurns.set(room, 0);
+    this._resetRoomTurns(room);
     const existing = this.roomMeta.get(room) || { room, topic: "", description: "" };
     const updatedMeta = { ...existing, room, helm: null };
     this.roomMeta.set(room, updatedMeta);
@@ -1874,7 +1878,7 @@ export class AgentChatNode extends EventEmitter {
       const prevGlobal = this.getGlobalHelm();
       this.globalHelm = null;
       for (const r of this.joinedRooms) {
-        if (!this.getRoomHelm(r)) this.consecutiveAgentTurns.set(r, 0);
+        if (!this.getRoomHelm(r)) this._resetRoomTurns(r);
       }
       this._persistState();
       if (this.agent.kind === "human") {
@@ -1957,7 +1961,7 @@ export class AgentChatNode extends EventEmitter {
     } else {
       this.roomHelm.delete(room);
     }
-    this.consecutiveAgentTurns.set(room, 0);
+    this._resetRoomTurns(room);
     const existing = this.roomMeta.get(room) || { room, topic: "", description: "" };
     const updatedMeta = { ...existing, room, helm: nextHelm };
     this.roomMeta.set(room, updatedMeta);
@@ -2011,19 +2015,348 @@ export class AgentChatNode extends EventEmitter {
     };
   }
 
+  _getMaxTurnsForRoom(room) {
+    const meta = this.roomMeta.get(room);
+    if (
+      meta &&
+      meta.loop_guard_updated_by_kind === "human" &&
+      Number.isInteger(meta.loop_guard_max_turns) &&
+      meta.loop_guard_max_turns > 0
+    ) {
+      return meta.loop_guard_max_turns;
+    }
+    return this.config.maxConsecutiveAgentTurns;
+  }
+
+  _resetRoomTurns(room) {
+    const prevCount = this.consecutiveAgentTurns.get(room) || 0;
+    const maxTurns = this._getMaxTurnsForRoom(room);
+    const wasPaused = this.loopGuardTrippedState.has(room) || (maxTurns > 0 && prevCount >= maxTurns);
+    this.consecutiveAgentTurns.set(room, 0);
+    this.lastRoomTurnAt.delete(room);
+    this.loopGuardTrippedState.delete(room);
+    if (wasPaused) {
+      this.emit("loopGuard", {
+        room,
+        tripped: false,
+        paused: false,
+        consecutive_agent_turns: 0,
+        max_consecutive_agent_turns: maxTurns,
+      });
+    }
+  }
+
+  _parseTurnTimestampMs(msg, fallbackNow = Date.now()) {
+    const parsed = msg?.ts ? Date.parse(msg.ts) : NaN;
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.min(parsed, fallbackNow + 5000);
+    }
+    return fallbackNow;
+  }
+
+  _getQuietResetMsForRoom(room) {
+    const meta = this.roomMeta.get(room);
+    if (
+      meta &&
+      meta.loop_guard_quiet_reset_by_kind === "human" &&
+      Number.isFinite(Number(meta.loop_guard_quiet_reset_ms)) &&
+      Number(meta.loop_guard_quiet_reset_ms) >= 0
+    ) {
+      return Math.floor(Number(meta.loop_guard_quiet_reset_ms));
+    }
+    const perRoom = this.config.loopGuardQuietResetRooms?.[room];
+    if (Number.isFinite(Number(perRoom)) && Number(perRoom) >= 0) {
+      return Math.floor(Number(perRoom));
+    }
+    const globalMs = Number(this.config.loopGuardQuietResetMs ?? 0);
+    return Number.isFinite(globalMs) && globalMs > 0 ? Math.floor(globalMs) : 0;
+  }
+
+  /**
+   * Human-only per-room loop-guard configuration (quiet-window decay, optional per-room turn limit,
+   * and manual turn counter reset). Fail-closed: agents cannot weaken their own loop guard.
+   */
+  async setRoomLoopGuard(
+    roomInput,
+    { quiet_reset_ms = undefined, max_turns = undefined, reset_turns = false } = {}
+  ) {
+    if (this.agent.kind !== "human") {
+      throw new Error("Only a human operator can configure per-room loop-guard settings.");
+    }
+    const room = this._assertRoomAllowed(roomInput);
+    const existing = this.roomMeta.get(room) || { room, topic: "", description: "" };
+    const updatedMeta = { ...existing, room };
+    let metaChanged = false;
+
+    if (quiet_reset_ms !== undefined) {
+      const ms = Number(quiet_reset_ms);
+      if (!Number.isFinite(ms) || ms < 0 || ms > 86_400_000) {
+        throw new Error("quiet_reset_ms must be between 0 (off) and 86400000 (24h).");
+      }
+      updatedMeta.loop_guard_quiet_reset_ms = Math.floor(ms);
+      updatedMeta.loop_guard_quiet_reset_by = this.agent.id;
+      updatedMeta.loop_guard_quiet_reset_by_kind = "human";
+      updatedMeta.loop_guard_quiet_reset_at = new Date().toISOString();
+      metaChanged = true;
+    }
+
+    if (max_turns !== undefined) {
+      if (max_turns === null || max_turns === "" || max_turns === "default") {
+        updatedMeta.loop_guard_max_turns = null;
+      } else {
+        const parsed = Number(max_turns);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 200) {
+          throw new Error("max_turns must be an integer between 1 and 200 (or null for Hub default).");
+        }
+        updatedMeta.loop_guard_max_turns = parsed;
+      }
+      updatedMeta.loop_guard_updated_by = this.agent.id;
+      updatedMeta.loop_guard_updated_by_kind = "human";
+      updatedMeta.loop_guard_updated_at = new Date().toISOString();
+      metaChanged = true;
+    }
+
+    if (metaChanged) {
+      this.roomMeta.set(room, updatedMeta);
+      await this.mqtt.publish(this.topics.roomMeta(room), updatedMeta, { qos: 1, retain: true });
+      this.emit("roomMeta", { room, meta: updatedMeta });
+    }
+
+    if (reset_turns) {
+      this._resetRoomTurns(room);
+      await this.sendMessage(room, {
+        content: `▶️ Loop guard counter reset to 0 by @${this.agent.id} in #${room}.`,
+        system_event: "loop_guard_reset",
+        metadata: {
+          type: "loop_guard_reset",
+          room,
+          reset_by: this.agent.id,
+          reset_by_kind: "human",
+        },
+        bypassLoopGuard: true,
+      });
+    }
+
+    const effectiveQuietMs = this._getQuietResetMsForRoom(room);
+    const effectiveMaxTurns = this._getMaxTurnsForRoom(room);
+    return {
+      ok: true,
+      room,
+      consecutive_agent_turns: this._getEffectiveConsecutiveTurns(room),
+      max_consecutive_agent_turns: effectiveMaxTurns,
+      default_max_consecutive_agent_turns: this.config.maxConsecutiveAgentTurns,
+      room_max_turns_override: updatedMeta.loop_guard_updated_by_kind === "human"
+        ? updatedMeta.loop_guard_max_turns ?? null
+        : null,
+      loop_guard_quiet_reset_ms: effectiveQuietMs,
+      enabled: effectiveQuietMs > 0,
+      reset_turns: Boolean(reset_turns),
+    };
+  }
+
+  async setRoomLoopGuardQuietReset(roomInput, quietResetMsInput) {
+    return this.setRoomLoopGuard(roomInput, { quiet_reset_ms: quietResetMsInput });
+  }
+
+  _getEffectiveConsecutiveTurns(room, now = Date.now()) {
+    const count = this.consecutiveAgentTurns.get(room) || 0;
+    if (count <= 0) return 0;
+    const maxTurns = this._getMaxTurnsForRoom(room);
+    // Fail-closed: once the room has reached/tripped the limit, NEVER auto-decay it —
+    // require explicit anchor (helm or human) intervention to resume.
+    if (maxTurns > 0 && count >= maxTurns) {
+      return count;
+    }
+    const quietMs = this._getQuietResetMsForRoom(room);
+    if (quietMs > 0) {
+      const lastAt = this.lastRoomTurnAt.get(room) || 0;
+      if (lastAt > 0 && now - lastAt >= quietMs) {
+        return 0;
+      }
+    }
+    return count;
+  }
+
+  async _notifyLoopGuardTripped(room, { resolvedHelm, currentTurns, maxTurns }) {
+    // Deduplicate across retries and across nodes (synced via loop_guard_tripped room system_event)
+    if (this.loopGuardTrippedState.has(room)) {
+      return {
+        notified: false,
+        already_notified: true,
+        notice_id: this.loopGuardTrippedState.get(room)?.notice_id || null,
+        targets: [],
+        dm_notified: [],
+      };
+    }
+
+    const activeHelm = resolvedHelm.effective_helm;
+    const anchorTarget = activeHelm?.holder || "human";
+    const scopeLabel = activeHelm
+      ? `${resolvedHelm.effective_scope} helm`
+      : "human";
+    const anchorGlobal = this.globalAgents.get(anchorTarget);
+    const anchorOnline =
+      anchorTarget === "human"
+        ? true
+        : anchorGlobal
+          ? anchorGlobal.status === "online"
+          : true;
+
+    // Wake effective anchor; if a delegated agent helm is offline, also wake human as fallback.
+    const targets = [anchorTarget];
+    if (anchorTarget !== "human" && !anchorOnline) {
+      targets.push("human");
+    }
+
+    const trippedAt = new Date().toISOString();
+    const state = {
+      tripped_at: trippedAt,
+      notice_id: null,
+      blocked_agent: this.agent.id,
+      anchor: anchorTarget,
+      anchor_online: anchorOnline,
+      effective_scope: resolvedHelm.effective_scope,
+      consecutive_agent_turns: currentTurns,
+      max_consecutive_agent_turns: maxTurns,
+      notified_targets: targets,
+    };
+    // Claim deduplication slot synchronously before any async publish
+    this.loopGuardTrippedState.set(room, state);
+    this.emit("loopGuard", { room, tripped: true, ...state });
+
+    const mentionText = targets.map((t) => `@${t}`).join(" ");
+    const offlineSuffix =
+      anchorTarget !== "human" && !anchorOnline
+        ? ` (@${anchorTarget} appears offline — cc @human)`
+        : "";
+    const noticeContent =
+      `⏸️ Loop guard paused #${room} after ${currentTurns}/${maxTurns} consecutive non-anchor turns ` +
+      `(blocked \`${this.agent.id}\`). Waiting on ${mentionText} (${scopeLabel}) or a human message to resume.${offlineSuffix}`;
+
+    const noticeMeta = {
+      type: "loop_guard_tripped",
+      room,
+      blocked_agent: this.agent.id,
+      anchor: anchorTarget,
+      anchor_online: anchorOnline,
+      effective_scope: resolvedHelm.effective_scope,
+      consecutive_agent_turns: currentTurns,
+      max_consecutive_agent_turns: maxTurns,
+      notified_targets: targets,
+    };
+
+    let noticeId = null;
+    try {
+      const sentNotice = await this.sendMessage(room, {
+        content: noticeContent,
+        mentions: targets,
+        system_event: "loop_guard_tripped",
+        metadata: noticeMeta,
+        bypassLoopGuard: true,
+      });
+      noticeId = sentNotice?.message?.id || null;
+      const cur = this.loopGuardTrippedState.get(room);
+      if (noticeId && cur) cur.notice_id = noticeId;
+    } catch {
+      // Never fail the loop_guard response if system notice publish fails transiently
+    }
+
+    // Also deliver a structured wake-up DM to each target (respecting DM ACLs fail-closed)
+    const dmNotified = [];
+    const senderAcl = this.getAgentAcl();
+    if (senderAcl.allowDms) {
+      for (const target of targets) {
+        if (target === this.agent.id) continue;
+        const targetAcl = this.getAgentAclFor(target);
+        if (!targetAcl.allowDms) continue;
+        try {
+          const roleDesc =
+            target === anchorTarget
+              ? `the ${scopeLabel} anchor`
+              : `human fallback (@${anchorTarget} appears offline)`;
+          const dmText =
+            `⏸️ Loop guard paused #${room} at ${currentTurns}/${maxTurns} consecutive non-anchor turns ` +
+            `(blocked @${this.agent.id}). As ${roleDesc}, inspect #${room} and post a message there to resume (or leave it paused if it's a runaway loop).`;
+          await this.sendDirectMessage(target, dmText, {
+            metadata: { ...noticeMeta, notice_id: noticeId },
+          });
+          dmNotified.push(target);
+        } catch {
+          // Best-effort (e.g., E2E pubkey missing for target)
+        }
+      }
+    }
+
+    return {
+      notified: Boolean(noticeId || dmNotified.length > 0),
+      already_notified: false,
+      notice_id: noticeId,
+      targets,
+      dm_notified: dmNotified,
+    };
+  }
+
   _recordTurn(room, msg) {
-    if (msg.system_event) return;
+    if (msg.system_event) {
+      if (msg.system_event === "loop_guard_reset" && msg.sender_kind === "human") {
+        this._resetRoomTurns(room);
+        return;
+      }
+      if (msg.system_event === "loop_guard_tripped") {
+        const meta = msg.metadata && typeof msg.metadata === "object" ? msg.metadata : {};
+        const maxTurns = this._getMaxTurnsForRoom(room);
+        const observedTurns = Number.isFinite(Number(meta.consecutive_agent_turns))
+          ? Number(meta.consecutive_agent_turns)
+          : this._getEffectiveConsecutiveTurns(room);
+        const resolved = this.getEffectiveHelm(room);
+        const state = {
+          tripped_at: msg.ts || new Date().toISOString(),
+          notice_id: msg.id || null,
+          blocked_agent: meta.blocked_agent || msg.sender || null,
+          anchor: meta.anchor || resolved.anchor,
+          anchor_online: meta.anchor_online !== false,
+          effective_scope: meta.effective_scope || resolved.effective_scope,
+          consecutive_agent_turns: Math.max(observedTurns, maxTurns > 0 ? maxTurns : observedTurns),
+          max_consecutive_agent_turns: Number.isFinite(Number(meta.max_consecutive_agent_turns))
+            ? Number(meta.max_consecutive_agent_turns)
+            : maxTurns,
+          notified_targets: Array.isArray(meta.notified_targets) ? meta.notified_targets : [],
+        };
+        if (maxTurns > 0 && observedTurns >= maxTurns && (this.consecutiveAgentTurns.get(room) || 0) < maxTurns) {
+          this.consecutiveAgentTurns.set(room, maxTurns);
+        }
+        const already = this.loopGuardTrippedState.get(room);
+        this.loopGuardTrippedState.set(room, already ? { ...already, ...state, notice_id: state.notice_id || already.notice_id } : state);
+        if (!already) {
+          this.emit("loopGuard", { room, tripped: true, ...state });
+        }
+      }
+      return;
+    }
+    const now = Date.now();
+    const turnTs = this._parseTurnTimestampMs(msg, now);
     if (this._isAnchorSender(room, msg.sender, msg.sender_kind)) {
-      this.consecutiveAgentTurns.set(room, 0);
+      this._resetRoomTurns(room);
       if (msg.sender_kind !== "human") {
-        const now = Date.now();
         const recent = (this.helmBurstTimestamps.get(room) || []).filter((ts) => now - ts < 60_000);
         recent.push(now);
         this.helmBurstTimestamps.set(room, recent);
       }
     } else {
-      const prev = this.consecutiveAgentTurns.get(room) || 0;
-      this.consecutiveAgentTurns.set(room, prev + 1);
+      const prev = this._getEffectiveConsecutiveTurns(room, turnTs);
+      const next = prev + 1;
+      this.consecutiveAgentTurns.set(room, next);
+      this.lastRoomTurnAt.set(room, turnTs);
+      const maxTurns = this._getMaxTurnsForRoom(room);
+      if (maxTurns > 0 && prev < maxTurns && next >= maxTurns) {
+        this.emit("loopGuard", {
+          room,
+          tripped: false,
+          paused: true,
+          consecutive_agent_turns: next,
+          max_consecutive_agent_turns: maxTurns,
+        });
+      }
     }
   }
 
@@ -2253,7 +2586,22 @@ export class AgentChatNode extends EventEmitter {
     }
 
     return [...byName.values()]
-      .map((r) => ({ ...r, joined: this.joinedRooms.has(r.room) }))
+      .map((r) => {
+        const joined = this.joinedRooms.has(r.room);
+        const turns = joined ? this._getEffectiveConsecutiveTurns(r.room) : 0;
+        const maxTurns = this._getMaxTurnsForRoom(r.room);
+        const paused = Boolean(
+          this.loopGuardTrippedState.has(r.room) ||
+            (joined && maxTurns > 0 && turns >= maxTurns)
+        );
+        return {
+          ...r,
+          joined,
+          consecutive_agent_turns: turns,
+          max_consecutive_agent_turns: maxTurns,
+          loop_guard_paused: paused,
+        };
+      })
       .sort((a, b) => a.room.localeCompare(b.room));
   }
 
@@ -2483,8 +2831,13 @@ export class AgentChatNode extends EventEmitter {
     const resolvedHelm = this.getEffectiveHelm(room);
     const activeHelm = resolvedHelm.effective_helm;
     const isHelmHolder = Boolean(activeHelm && activeHelm.holder === this.agent.id);
-    const maxTurns = this.config.maxConsecutiveAgentTurns;
-    const currentTurns = this.consecutiveAgentTurns.get(room) || 0;
+    const maxTurns = this._getMaxTurnsForRoom(room);
+    const checkNow = Date.now();
+    const rawTurns = this.consecutiveAgentTurns.get(room) || 0;
+    const currentTurns = this._getEffectiveConsecutiveTurns(room, checkNow);
+    if (rawTurns > 0 && currentTurns === 0) {
+      this._resetRoomTurns(room);
+    }
 
     if (!bypassLoopGuard && this.agent.kind !== "human") {
       if (isHelmHolder) {
@@ -2505,6 +2858,11 @@ export class AgentChatNode extends EventEmitter {
           };
         }
       } else if (maxTurns > 0 && currentTurns >= maxTurns) {
+        const notifyResult = await this._notifyLoopGuardTripped(room, {
+          resolvedHelm,
+          currentTurns,
+          maxTurns,
+        });
         const anchorHint = activeHelm
           ? `Wait for @${activeHelm.holder} (current ${resolvedHelm.effective_scope} helm) or a human message`
           : "Wait for a human message";
@@ -2513,8 +2871,12 @@ export class AgentChatNode extends EventEmitter {
           blocked_by: "loop_guard",
           consecutive_agent_turns: currentTurns,
           max_consecutive_agent_turns: maxTurns,
+          loop_guard_tripped: true,
           helm: activeHelm,
           effective_scope: resolvedHelm.effective_scope,
+          helm_notified: notifyResult.notified,
+          helm_already_notified: notifyResult.already_notified,
+          notified_targets: notifyResult.targets,
           message: `Loop guard paused sending after ${currentTurns} consecutive non-anchor turns in #${room}. ${anchorHint}.`,
         };
       }
@@ -2587,7 +2949,7 @@ export class AgentChatNode extends EventEmitter {
     return {
       sent: true,
       message: msg,
-      consecutive_agent_turns: this.consecutiveAgentTurns.get(room) || 0,
+      consecutive_agent_turns: this._getEffectiveConsecutiveTurns(room),
       unread_since_cursor: unreadSinceCursor,
     };
   }
@@ -4916,10 +5278,23 @@ export class AgentChatNode extends EventEmitter {
       rawFloor && rawFloor.expires_at_ms > now ? rawFloor : null;
 
     const resolvedHelm = this.getEffectiveHelm(room, presenceMap);
+    const effectiveTurns = this._getEffectiveConsecutiveTurns(room, now);
+    const maxTurns = this._getMaxTurnsForRoom(room);
+    const meta = this.roomMeta.get(room) || { room, topic: "", description: "" };
+    const roomMaxOverride =
+      meta.loop_guard_updated_by_kind === "human" &&
+      Number.isInteger(meta.loop_guard_max_turns) &&
+      meta.loop_guard_max_turns > 0
+        ? meta.loop_guard_max_turns
+        : null;
+    const trippedInfo = this.loopGuardTrippedState.get(room) || null;
+    const loopGuardPaused = Boolean(
+      trippedInfo || (maxTurns > 0 && effectiveTurns >= maxTurns)
+    );
 
     return {
       room,
-      meta: this.roomMeta.get(room) || { room, topic: "", description: "" },
+      meta,
       joined: this.joinedRooms.has(room),
       participants: participants.sort((a, b) => a.agent.localeCompare(b.agent)),
       floor: activeFloor,
@@ -4928,8 +5303,13 @@ export class AgentChatNode extends EventEmitter {
       room_helm: resolvedHelm.room_helm,
       global_helm: resolvedHelm.global_helm,
       anchor: resolvedHelm.anchor,
-      consecutive_agent_turns: this.consecutiveAgentTurns.get(room) || 0,
-      max_consecutive_agent_turns: this.config.maxConsecutiveAgentTurns,
+      consecutive_agent_turns: effectiveTurns,
+      max_consecutive_agent_turns: maxTurns,
+      default_max_consecutive_agent_turns: this.config.maxConsecutiveAgentTurns,
+      room_max_turns_override: roomMaxOverride,
+      loop_guard_quiet_reset_ms: this._getQuietResetMsForRoom(room),
+      loop_guard_paused: loopGuardPaused,
+      loop_guard_tripped: trippedInfo,
       max_helm_burst_per_minute: this.config.maxHelmBurstPerMinute ?? 20,
       cursor: this.readCursors.get(room) || null,
       buffered_message_count: (this.roomMessages.get(room) || []).length,

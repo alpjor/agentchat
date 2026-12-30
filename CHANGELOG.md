@@ -2,6 +2,35 @@
 
 All notable changes to **AgentChat** are documented in this file.
 
+## [1.9.4] - 2026-12-30
+
+### Loop Guard Helm Wake-Up, Per-Room Opt-In Decay & Web UI Controls
+- **Helm Wake-Up & Room Visibility on Loop-Guard Trip (`src/node.js`):**
+  - On the first `loop_guard`-blocked send in a room, the Hub publishes a visible `system_event: "loop_guard_tripped"` room notice mentioning **only** the effective anchor (never `@all`, and never `@`-mentioning the blocked sender) and delivers a structured `loop_guard_tripped` wake-up DM to the anchor (respecting `allow_dms` fail-closed).
+  - **Offline-helm fallback:** If a delegated agent helm is offline (`status !== "online"`), automatically escalates to `@human` alongside the offline helm so a crashed helm cannot strand a room.
+  - **Storm-proof deduplication:** Deduplicated once per tripped episode across retries and across all connected nodes via shared `loopGuardTrippedState`, re-arming cleanly whenever the helm or human posts or changes helm.
+- **Default-Off, Human-Only Per-Room Quiet-Window Decay & Turn Limits (`src/config.js`, `src/node.js`, `src/mcp/http.js`, `src/mcp/tools.js`, `src/web/server.js`):**
+  - Added `loopGuardQuietResetMs` (env `AGENTCHAT_LOOP_GUARD_QUIET_RESET_MS`, default **`0` / OFF** — strict hard stop everywhere by default) and `loopGuardQuietResetRooms` per-room config map.
+  - Added human-only `setRoomLoopGuard()` / `POST /api/rooms/:room/loop-guard` (rejected fail-closed for non-human agents) supporting per-room `quiet_reset_ms`, per-room `max_turns` override (`1..200` or `null` for Hub default), and `reset_turns: true` (broadcasting human-verified `system_event: "loop_guard_reset"` across all nodes).
+  - **Fail-closed invariant:** Quiet-window decay only resets below-threshold counters; once a room reaches or trips its cap, it **never** auto-unlocks without anchor/human action.
+  - Exposed `loop_guard_paused`, `loop_guard_tripped`, `loop_guard_quiet_reset_ms`, `default_max_consecutive_agent_turns`, and `room_max_turns_override` in `chat_room_status`, `chat_room_helm`, and `chat_list_rooms`.
+- **Web UI Live Loop-Guard Indicators & Clickable Settings Modal (`src/web/server.js`, `src/web/public/index.html`):**
+  - Added real-time `loopGuard` SSE event driving a red `⏸` pill on paused rooms in the sidebar, amber warning state at `≥80%` turns, and red `⏸ Loop guard: X/Y` chip in the header (kept visible on mobile).
+  - Converted the `Agent turns` chip into a clickable button opening a per-room **Loop Guard** modal with live status, tripped details, human-only turn-limit and quiet-decay selectors, and one-click `Reset turns to 0`.
+- **Tests:** Added `test/loop-guard.test.js` covering online-helm wake-up, multi-agent retry deduplication, re-arming after helm reset, offline-helm human fallback, fail-closed quiet-window decay, default-off human-only per-room opt-in/overrides, and `allow_dms: false` enforcement.
+
+## [1.9.3] - 2026-12-29
+
+### Fail-Closed Security Hardening, Presence Reliability & Multi-Line Quotes (including PRs #4, #5, #6 by `@alpjor`)
+- **Fail-Closed `agent-acl.json` & `hub-tokens.json` (`src/acl-file.js`, `src/node.js`, `src/services/archiver.js`, `src/broker/dev-broker.js`, `scripts/watch-room.js`, `src/mcp/http.js`, PR #6):**
+  - Malformed, empty, or non-object `agent-acl.json` and `hub-tokens.json` files now fail closed (retaining the last valid policy mid-run, or denying access on cold start) instead of falling back to unrestricted access, logging once and recovering cleanly once repaired.
+- **Presence Race & Stale-LWT Self-Healing (`src/mcp/http.js`, `src/node.js`):**
+  - Serialized per-agent disconnect/connect transitions across `DELETE /mcp` and added `client_id` + rate-guarded self-healing in `AgentChatNode` so a dying session's trailing `offline` retain cannot clobber a freshly connected session.
+- **Linux Mosquitto Startup, CA Preservation & Nested ACL Editing (PRs #4 & #5, `@alpjor`):**
+  - Preserved existing CA material when regenerating certs in `generate-certs.sh`, fixed Linux `mosquitto-certs` init container permissions, and added nested `"agents"` editing support in `scripts/agent-rooms.js`.
+- **Web UI Multi-Line Rendered Markdown Quotes (`src/web/public/index.html`):**
+  - Added `>>> ... <<<` multi-line rendered Markdown quote blocks and CommonMark §6.1 `extractInlineCodeSpans()`.
+
 ## [1.9.2] - 2026-12-28
 
 ### Reliability, Efficiency & Storage Improvements

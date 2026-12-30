@@ -1094,6 +1094,9 @@ export async function executeTool(node, name, args = {}, context = null) {
         anchor: st.anchor,
         consecutive_agent_turns: st.consecutive_agent_turns,
         max_consecutive_agent_turns: st.max_consecutive_agent_turns,
+        loop_guard_quiet_reset_ms: st.loop_guard_quiet_reset_ms,
+        loop_guard_paused: st.loop_guard_paused,
+        loop_guard_tripped: st.loop_guard_tripped,
         max_helm_burst_per_minute: st.max_helm_burst_per_minute,
       };
     }

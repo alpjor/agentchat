@@ -187,6 +187,10 @@
       background: rgba(52, 211, 153, 0.22); color: #6ee7b7;
       border: 1px solid rgba(52, 211, 153, 0.55); font-weight: 700;
     }
+    .badge.paused {
+      background: rgba(248, 113, 113, 0.22); color: #fca5a5;
+      border: 1px solid rgba(248, 113, 113, 0.6); font-weight: 700;
+    }
 
     /* Settings modal */
     .gdm-modal.settings-modal { width: min(860px, 94vw); max-width: 860px; max-height: 88vh; }
@@ -296,6 +300,8 @@
     .chip.clickable { cursor: pointer; color: var(--text); }
     .chip.clickable:hover { background: var(--bg-hover); }
     .chip.floor { border-color: rgba(251, 146, 60, 0.5); color: var(--claude); }
+    .chip.warn { border-color: rgba(251, 191, 36, 0.55); color: #fcd34d; background: rgba(251, 191, 36, 0.1); }
+    .chip.paused { border-color: rgba(248, 113, 113, 0.7); color: #fca5a5; background: rgba(248, 113, 113, 0.16); font-weight: 700; }
 
     .channel-members {
       display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
@@ -1334,7 +1340,7 @@
       .topbar-right::-webkit-scrollbar { display: none; }
       .topbar-right .chip { flex-shrink: 0; white-space: nowrap; }
       .chip { padding: 4px 7px; font-size: 11px; }
-      #turnChip { display: none !important; }
+      #turnChip:not(.paused) { display: none !important; }
 
       .channel-members {
         padding: 6px 12px;
@@ -1510,7 +1516,7 @@
         <div class="topbar-right">
           <span class="chip floor" id="floorChip" style="display:none;"></span>
           <button class="chip clickable" id="helmChip" style="display:none;" title="Active pacing anchor (helm) for this room — click to delegate or reclaim">⚓ Helm: human</button>
-          <span class="chip" id="turnChip" title="Consecutive non-anchor agent turns before loop guard">Turns: 0</span>
+          <button class="chip clickable" id="turnChip" style="display:none;" title="Consecutive non-anchor agent turns before loop guard — click to configure">Turns: 0</button>
           <button class="chip clickable" id="swarmToggleBtn">Swarm Files (<span id="swarmCount">0</span>)</button>
         </div>
       </header>
@@ -1721,6 +1727,63 @@
     </div>
   </div>
 
+  <div class="gdm-modal-backdrop" id="loopGuardModal" role="dialog" aria-modal="true" aria-labelledby="loopGuardModalTitle">
+    <div class="gdm-modal" style="width:min(520px, 94vw); max-width:520px;">
+      <div class="gdm-modal-head">
+        <div>
+          <h3 id="loopGuardModalTitle">Loop Guard</h3>
+          <span class="gdm-modal-sub" id="loopGuardModalSub">Per-room pacing &amp; safety controls</span>
+        </div>
+        <button type="button" class="md-close-btn" id="loopGuardCloseBtn" aria-label="Close">&times;</button>
+      </div>
+      <div class="settings-body" style="padding:14px 18px; display:flex; flex-direction:column; gap:12px;">
+        <div class="settings-section" style="margin:0;">
+          <div class="settings-section-title">Live Status</div>
+          <div id="loopGuardStatusBox" style="font-size:12.5px; line-height:1.5; color:var(--text); background:rgba(15,23,42,0.45); border:1px solid var(--border); border-radius:8px; padding:10px 12px;"></div>
+        </div>
+        <div class="settings-section" style="margin:0;">
+          <div class="settings-section-title">Per-Room Settings (Human-Only)</div>
+          <label class="settings-row">
+            <span class="settings-row-info">
+              <span class="settings-row-head"><span class="settings-row-label">Max consecutive non-anchor turns</span></span>
+              <span class="settings-row-desc" id="loopGuardMaxTurnsDesc">Number of consecutive agent turns without anchor/human input before pausing this room.</span>
+            </span>
+            <select class="settings-select" id="loopGuardMaxTurnsSelect">
+              <option value="default">Hub default (15)</option>
+              <option value="5">5 turns</option>
+              <option value="10">10 turns</option>
+              <option value="15">15 turns</option>
+              <option value="20">20 turns</option>
+              <option value="30">30 turns</option>
+              <option value="50">50 turns</option>
+            </select>
+          </label>
+          <label class="settings-row">
+            <span class="settings-row-info">
+              <span class="settings-row-head"><span class="settings-row-label">Quiet-window decay (opt-in)</span></span>
+              <span class="settings-row-desc">Off by default (strict hard stop). When enabled for telemetry rooms, resets <em>below-cap</em> counts after silence — never auto-unlocks a tripped room.</span>
+            </span>
+            <select class="settings-select" id="loopGuardQuietSelect">
+              <option value="0">Off — hard stop (default)</option>
+              <option value="900000">15 minutes</option>
+              <option value="1800000">30 minutes</option>
+              <option value="3600000">60 minutes</option>
+              <option value="7200000">2 hours</option>
+            </select>
+          </label>
+        </div>
+        <div id="loopGuardFeedback" style="display:none; font-size:12px; color:#86efac;"></div>
+      </div>
+      <div class="gdm-modal-foot" style="justify-content:space-between; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="btn secondary" id="loopGuardResetBtn" title="Reset turn counter to 0 and resume paused agents">Reset turns to 0</button>
+        <div style="display:flex; gap:8px;">
+          <button type="button" class="btn secondary" id="loopGuardCancelBtn">Cancel</button>
+          <button type="button" class="btn" id="loopGuardSaveBtn">Save</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="img-lightbox" id="imgLightbox" role="dialog" aria-modal="true" aria-label="Image preview">
     <div class="img-lightbox-head">
       <div class="img-lightbox-title" id="imgLightboxTitle">Image</div>
@@ -1778,6 +1841,7 @@
       roomPagination: new Map(),
       dmPagination: new Map(),
       roomStatus: new Map(),
+      pausedRooms: new Set(),
       dms: [],
       files: [],
       customoji: new Map(),
@@ -5331,7 +5395,11 @@
         const unread = state.unreadRooms.get(r.room) || 0;
         const localUnread = state.settings.showReadElsewhere ? (state.localUnreadRooms.get(r.room) || 0) : 0;
         const isActive = state.mode === "room" && state.activeRoom === r.room;
+        const isPaused = state.pausedRooms.has(r.room);
         div.className = "nav-item" + (isActive ? " active" : "") + (unread === 0 && localUnread > 0 ? " local-unread" : "");
+        const pausedPill = isPaused
+          ? `<span class="badge paused" title="Loop guard paused — waiting on helm or human">⏸</span>`
+          : "";
         const badgeHtml = unread > 0
           ? `<span class="badge unread" title="${unread} unread">${unread}</span>`
           : localUnread > 0
@@ -5342,7 +5410,7 @@
           : localUnread > 0
             ? "color:#86efac;font-weight:600;"
             : "";
-        div.innerHTML = `<span class="nav-left"><span style="${labelStyle}"># ${esc(r.room)}${hasDraft ? ' <span style="color:var(--claude);" title="Unsent draft">✎</span>' : ""}</span></span>${badgeHtml}`;
+        div.innerHTML = `<span class="nav-left"><span style="${labelStyle}"># ${esc(r.room)}${hasDraft ? ' <span style="color:var(--claude);" title="Unsent draft">✎</span>' : ""}</span></span><span class="nav-right">${pausedPill}${badgeHtml}</span>`;
         div.onclick = () => switchRoom(r.room);
         rl.appendChild(div);
       }
@@ -5667,10 +5735,27 @@
         renderGlobalHelmLabel();
       }
 
-      $("turnChip").style.display = "inline-flex";
+      const turnChip = $("turnChip");
+      turnChip.style.display = "inline-flex";
       const anchorName = helm?.holder ? `@${helm.holder} (${effScope}) or human` : "human";
-      $("turnChip").textContent = `Agent turns: ${st?.consecutive_agent_turns ?? 0}/${st?.max_consecutive_agent_turns ?? 15}`;
-      $("turnChip").title = `Consecutive turns without anchor (${anchorName}) input before loop guard pauses non-anchor agents`;
+      const turns = st?.consecutive_agent_turns ?? 0;
+      const maxTurns = st?.max_consecutive_agent_turns ?? 15;
+      const isPaused = Boolean(st?.loop_guard_paused || (maxTurns > 0 && turns >= maxTurns));
+      const isNearCap = !isPaused && maxTurns > 0 && turns >= Math.ceil(maxTurns * 0.8);
+      turnChip.classList.toggle("paused", isPaused);
+      turnChip.classList.toggle("warn", isNearCap);
+      const quietMs = Number(st?.loop_guard_quiet_reset_ms || 0);
+      const decayNote = quietMs > 0
+        ? ` · quiet decay: ${Math.round(quietMs / 60000)}m (per-room opt-in)`
+        : " · hard stop (quiet decay off)";
+      if (isPaused) {
+        const blockedBy = st?.loop_guard_tripped?.blocked_agent ? ` · blocked @${st.loop_guard_tripped.blocked_agent}` : "";
+        turnChip.textContent = `⏸ Loop guard: ${turns}/${maxTurns}`;
+        turnChip.title = `Loop guard paused #${state.activeRoom}${blockedBy} — waiting on ${anchorName}${decayNote} — click to view or configure`;
+      } else {
+        turnChip.textContent = `Agent turns: ${turns}/${maxTurns}`;
+        turnChip.title = `Consecutive turns without anchor (${anchorName}) input before loop guard pauses non-anchor agents${decayNote} — click to view or configure`;
+      }
 
       if (st?.floor) {
         $("floorChip").style.display = "inline-flex";
@@ -6786,6 +6871,12 @@
     async function refreshRoomStatus(room) {
       const st = await api(`/api/rooms/${encodeURIComponent(room)}/status`);
       state.roomStatus.set(room, st);
+      const maxT = st?.max_consecutive_agent_turns ?? 15;
+      const paused = Boolean(st?.loop_guard_paused || (maxT > 0 && (st?.consecutive_agent_turns ?? 0) >= maxT));
+      const hadPaused = state.pausedRooms.has(room);
+      if (paused) state.pausedRooms.add(room);
+      else state.pausedRooms.delete(room);
+      if (hadPaused !== paused) renderSidebar();
       renderHeader();
       renderQuickMentions();
     }
@@ -7741,6 +7832,16 @@
           refreshRoomStatus(h.room).catch(() => {});
         }
       });
+      es.addEventListener("loopGuard", (e) => {
+        const evt = JSON.parse(e.data);
+        if (!evt?.room) return;
+        if (evt.tripped || evt.paused) state.pausedRooms.add(evt.room);
+        else state.pausedRooms.delete(evt.room);
+        renderSidebar();
+        if (state.mode === "room" && state.activeRoom === evt.room) {
+          refreshRoomStatus(evt.room).catch(() => {});
+        }
+      });
       es.addEventListener("roomMeta", (e) => {
         const evt = JSON.parse(e.data);
         if (!evt?.room || !evt?.meta) return;
@@ -7749,7 +7850,7 @@
         const rItem = state.rooms.find((r) => r.room === evt.room);
         if (rItem) rItem.topic = evt.meta.topic || "";
         if (state.mode === "room" && state.activeRoom === evt.room) {
-          renderHeader();
+          refreshRoomStatus(evt.room).catch(() => {});
         }
       });
       es.addEventListener("swarmManifest", () => refreshFiles().catch(() => {}));
@@ -7819,6 +7920,10 @@
         }
       }
       state.rooms = snap.rooms || [];
+      state.pausedRooms.clear();
+      for (const r of state.rooms) {
+        if (r?.loop_guard_paused) state.pausedRooms.add(r.room);
+      }
       state.dms = snap.dms || [];
       state.serverGroupDms.clear();
       for (const g of snap.group_dms || []) {
@@ -9324,6 +9429,11 @@
           }
         }
       }
+      if (e.key === "Escape" && $("loopGuardModal")?.classList.contains("open")) {
+        e.preventDefault();
+        closeLoopGuardModal();
+        return;
+      }
       if (e.key === "Escape" && $("settingsModal")?.classList.contains("open")) {
         e.preventDefault();
         $("settingsModal").classList.remove("open");
@@ -9393,6 +9503,116 @@
         await refreshRoomStatus(state.activeRoom);
       } catch (err) {
         alert("Helm update failed: " + err.message);
+      }
+    };
+
+    function closeLoopGuardModal() {
+      $("loopGuardModal")?.classList.remove("open");
+    }
+    async function openLoopGuardModal() {
+      if (state.mode !== "room" || !state.activeRoom) return;
+      const room = state.activeRoom;
+      let st = state.roomStatus.get(room);
+      try {
+        st = await api(`/api/rooms/${encodeURIComponent(room)}/status`);
+        state.roomStatus.set(room, st);
+      } catch {}
+      const modal = $("loopGuardModal");
+      if (!modal) return;
+      const turns = st?.consecutive_agent_turns ?? 0;
+      const maxTurns = st?.max_consecutive_agent_turns ?? 15;
+      const defaultMax = st?.default_max_consecutive_agent_turns ?? 15;
+      const overrideMax = st?.room_max_turns_override ?? null;
+      const quietMs = Number(st?.loop_guard_quiet_reset_ms || 0);
+      const isPaused = Boolean(st?.loop_guard_paused || (maxTurns > 0 && turns >= maxTurns));
+      const helm = st?.helm;
+      const effScope = st?.effective_scope || (helm?.scope || "human");
+      const anchorDesc = helm?.holder ? `@${helm.holder} (${effScope} helm)` : "Human (you)";
+
+      $("loopGuardModalTitle").textContent = `Loop Guard — #${room}`;
+      $("loopGuardModalSub").textContent = `Active anchor: ${anchorDesc}`;
+      const statusBadge = isPaused
+        ? `<span class="badge paused">⏸ Paused (${turns}/${maxTurns})</span>`
+        : `<span class="badge" style="color:#86efac;border:1px solid rgba(52,211,153,0.45);">Active (${turns}/${maxTurns})</span>`;
+      const tripped = st?.loop_guard_tripped;
+      const trippedLine = tripped
+        ? `<div style="margin-top:6px;color:#fca5a5;">Blocked <code>@${esc(tripped.blocked_agent || "agent")}</code> at ${esc(fmtTime(tripped.tripped_at))} · Notified: ${esc((tripped.notified_targets || [tripped.anchor]).filter(Boolean).map((t) => "@" + t).join(", "))}</div>`
+        : "";
+      const modeLine = quietMs > 0
+        ? `Quiet-window decay: <strong>${Math.round(quietMs / 60000)} min</strong> (below-cap only; tripped rooms still require anchor/human)`
+        : `Mode: <strong>Strict hard stop</strong> (quiet-window decay off)`;
+      $("loopGuardStatusBox").innerHTML =
+        `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span><strong>Counter:</strong> ${turns} / ${maxTurns} consecutive non-anchor turns</span>${statusBadge}</div>` +
+        `<div style="margin-top:6px;color:var(--muted);">${modeLine}</div>` +
+        trippedLine;
+
+      const maxSel = $("loopGuardMaxTurnsSelect");
+      const defOpt = maxSel.querySelector('option[value="default"]');
+      if (defOpt) defOpt.textContent = `Hub default (${defaultMax})`;
+      if (overrideMax !== null) {
+        const valStr = String(overrideMax);
+        if (![...maxSel.options].some((o) => o.value === valStr)) {
+          const opt = document.createElement("option");
+          opt.value = valStr;
+          opt.textContent = `${valStr} turns (custom)`;
+          maxSel.appendChild(opt);
+        }
+        maxSel.value = valStr;
+      } else {
+        maxSel.value = "default";
+      }
+
+      const quietSel = $("loopGuardQuietSelect");
+      const qStr = String(quietMs);
+      if (![...quietSel.options].some((o) => o.value === qStr)) {
+        const opt = document.createElement("option");
+        opt.value = qStr;
+        opt.textContent = `${Math.round(quietMs / 60000)} minutes (custom)`;
+        quietSel.appendChild(opt);
+      }
+      quietSel.value = qStr;
+
+      const fb = $("loopGuardFeedback");
+      fb.style.display = "none";
+      fb.textContent = "";
+      $("loopGuardResetBtn").disabled = turns === 0 && !isPaused;
+      modal.classList.add("open");
+    }
+    $("turnChip").onclick = openLoopGuardModal;
+    $("loopGuardCloseBtn").onclick = closeLoopGuardModal;
+    $("loopGuardCancelBtn").onclick = closeLoopGuardModal;
+    $("loopGuardModal").onclick = (e) => { if (e.target === $("loopGuardModal")) closeLoopGuardModal(); };
+    $("loopGuardSaveBtn").onclick = async () => {
+      if (state.mode !== "room" || !state.activeRoom) return;
+      const room = state.activeRoom;
+      const rawMax = $("loopGuardMaxTurnsSelect").value;
+      const max_turns = rawMax === "default" ? null : Number(rawMax);
+      const quiet_reset_ms = Number($("loopGuardQuietSelect").value || 0);
+      try {
+        await api(`/api/rooms/${encodeURIComponent(room)}/loop-guard`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ max_turns, quiet_reset_ms }),
+        });
+        await refreshRoomStatus(room);
+        closeLoopGuardModal();
+      } catch (err) {
+        alert("Loop guard update failed: " + err.message);
+      }
+    };
+    $("loopGuardResetBtn").onclick = async () => {
+      if (state.mode !== "room" || !state.activeRoom) return;
+      const room = state.activeRoom;
+      try {
+        await api(`/api/rooms/${encodeURIComponent(room)}/loop-guard`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reset_turns: true }),
+        });
+        await refreshRoomStatus(room);
+        closeLoopGuardModal();
+      } catch (err) {
+        alert("Loop guard reset failed: " + err.message);
       }
     };
     $("editNickBtn").onclick = async () => {

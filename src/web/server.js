@@ -389,6 +389,7 @@ export class WebChatServer {
       "typing",
       "floor",
       "helm",
+      "loopGuard",
       "roomMeta",
       "agentStatus",
       "swarmManifest",
@@ -1902,6 +1903,17 @@ export class WebChatServer {
 
       if (method === "GET" && sub === "status") {
         this._sendJson(res, 200, activeNode.getRoomStatus(room));
+        return;
+      }
+
+      if (method === "POST" && sub === "loop-guard") {
+        const body = await this._readJson(req);
+        const result = await activeNode.setRoomLoopGuard(room, {
+          quiet_reset_ms: body.quiet_reset_ms,
+          max_turns: body.max_turns,
+          reset_turns: Boolean(body.reset_turns),
+        });
+        this._sendJson(res, 200, result);
         return;
       }
 

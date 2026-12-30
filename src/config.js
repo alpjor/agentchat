@@ -226,6 +226,24 @@ export function loadConfig(overrides = {}) {
         env.AGENTCHAT_MAX_AGENT_TURNS,
         fileCfg.maxConsecutiveAgentTurns ?? 15
       ),
+    loopGuardQuietResetMs:
+      overrides.loopGuardQuietResetMs ??
+      parseIntOpt(
+        env.AGENTCHAT_LOOP_GUARD_QUIET_RESET_MS,
+        fileCfg.loopGuardQuietResetMs ?? 0
+      ),
+    loopGuardQuietResetRooms: (() => {
+      const src = overrides.loopGuardQuietResetRooms ?? fileCfg.loopGuardQuietResetRooms;
+      const out = {};
+      if (src && typeof src === "object" && !Array.isArray(src)) {
+        for (const [k, v] of Object.entries(src)) {
+          const roomKey = String(k || "").trim().toLowerCase();
+          const num = Number(v);
+          if (roomKey && Number.isFinite(num) && num >= 0) out[roomKey] = Math.floor(num);
+        }
+      }
+      return out;
+    })(),
     maxHelmBurstPerMinute:
       overrides.maxHelmBurstPerMinute ??
       parseIntOpt(
