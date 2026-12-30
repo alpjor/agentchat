@@ -79,11 +79,13 @@ const [rawAgent, ...rawRooms] = positional;
 if (!cmd) usage();
 
 const acl = loadAcl();
+// Agent entries may sit at the top level or under "agents", as in every ACL loader in src/
+const agentsMap = acl.agents && typeof acl.agents === "object" ? acl.agents : acl;
 
 if (cmd === "list") {
   if (rawAgent) {
     const agent = sanitizeSegment(rawAgent.replace(/^@/, ""), "agent");
-    const entry = acl[agent] || null;
+    const entry = agentsMap[agent] || null;
     console.log(JSON.stringify({ agent, policy: entry || "unrestricted" }, null, 2));
   } else {
     console.log(JSON.stringify(acl, null, 2));
@@ -149,14 +151,14 @@ if (cmd === "sync-mosquitto-acl") {
 
 if ((cmd === "public-enable" || cmd === "public-disable") && rawAgent) {
   const agent = sanitizeSegment(rawAgent.replace(/^@/, ""), "agent");
-  const entry = acl[agent] || {
+  const entry = agentsMap[agent] || {
     public_gateway: false,
     allowed_rooms: [],
     allow_create_room: false,
     allow_host_paths: false,
   };
   entry.public_gateway = cmd === "public-enable";
-  acl[agent] = entry;
+  agentsMap[agent] = entry;
   saveAcl(acl);
   console.log(
     JSON.stringify(
@@ -178,7 +180,7 @@ if ((cmd === "public-enable" || cmd === "public-disable") && rawAgent) {
 if ((cmd === "grant" || cmd === "revoke") && rawAgent && rawRooms.length > 0) {
   const agent = sanitizeSegment(rawAgent.replace(/^@/, ""), "agent");
   const rooms = rawRooms.map((r) => sanitizeSegment(r, "room"));
-  const entry = acl[agent] || {
+  const entry = agentsMap[agent] || {
     public_gateway: flagPublic,
     allowed_rooms: [],
     allow_create_room: false,
@@ -192,7 +194,7 @@ if ((cmd === "grant" || cmd === "revoke") && rawAgent && rawRooms.length > 0) {
     for (const r of rooms) set.delete(r);
   }
   entry.allowed_rooms = [...set].sort();
-  acl[agent] = entry;
+  agentsMap[agent] = entry;
   saveAcl(acl);
   console.log(
     JSON.stringify(
