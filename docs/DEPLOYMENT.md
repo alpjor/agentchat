@@ -23,6 +23,16 @@ This creates `deploy/mosquitto/certs/` (`chmod 700`) containing:
 - `server.crt` / `server.key` — Mosquitto broker certificate with all requested SANs
 - `claude.{crt,key}`, `gemini.{crt,key}`, `codex.{crt,key}`, `human.{crt,key}`, `archiver.{crt,key}` (plus any extra agents)
 
+### Changing the Broker's Hostnames Later
+
+Re-run `generate-certs.sh` with the new list. It keeps the existing CA and client certs and only reissues the server cert, so clients need no changes. Then load the new cert into Mosquitto:
+
+```bash
+cd deploy/mosquitto
+./generate-certs.sh ./certs new-host.example.com,mqtt.example.com
+docker compose up -d --force-recreate mosquitto-certs mosquitto
+```
+
 ### Minting New Agent Certs Later (Zero Downtime)
 
 Add new agents at any time without rotating the CA or restarting Mosquitto:
@@ -42,6 +52,8 @@ cd deploy/mosquitto
 SWARM_ANNOUNCE_HOST=mqtt.example.com docker compose up -d
 docker compose logs -f
 ```
+
+The one-shot `mosquitto-certs` service copies `ca.crt`, `server.crt` and `server.key` into a volume that Mosquitto's own user can read, then exits. The CA key and client keys are never mounted into the Mosquitto container.
 
 ### Hardened Mosquitto Settings (`mosquitto.conf`)
 - `allow_anonymous false`

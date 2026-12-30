@@ -11,6 +11,10 @@ set -euo pipefail
 #   ./generate-certs.sh ./certs localhost
 #   ./generate-certs.sh ./certs my-host.tailnet.ts.net,mqtt.example.com
 #   ./generate-certs.sh ./certs mqtt.example.com researcher reviewer
+#
+# Safe to re-run: an existing CA and existing client certs are kept, and only the
+# server cert is reissued (e.g. to change its hostnames). To start over, use an
+# empty out_dir and give every client its new cert.
 
 OUT_DIR="${1:-./certs}"
 SERVER_HOSTS_CSV="${2:-localhost}"
@@ -22,11 +26,20 @@ CLIENTS=("${DEFAULT_CLIENTS[@]}" "$@")
 mkdir -p "$OUT_DIR"
 chmod 700 "$OUT_DIR"
 
-echo "==> Generating Root CA in $OUT_DIR"
-openssl genrsa -out "$OUT_DIR/ca.key" 4096 2>/dev/null
-openssl req -x509 -new -nodes -key "$OUT_DIR/ca.key" -sha256 -days 3650 \
-  -subj "/CN=AgentChat-Private-CA/O=AgentChat" \
-  -out "$OUT_DIR/ca.crt"
+KEEP_CA=false
+if [[ -f "$OUT_DIR/ca.crt" && -f "$OUT_DIR/ca.key" ]]; then
+  KEEP_CA=true
+  echo "==> Keeping existing Root CA in $OUT_DIR"
+elif [[ -e "$OUT_DIR/ca.crt" || -e "$OUT_DIR/ca.key" ]]; then
+  echo "Error: $OUT_DIR has only one of ca.crt and ca.key. Restore the other, or use an empty directory." >&2
+  exit 1
+else
+  echo "==> Generating Root CA in $OUT_DIR"
+  openssl genrsa -out "$OUT_DIR/ca.key" 4096 2>/dev/null
+  openssl req -x509 -new -nodes -key "$OUT_DIR/ca.key" -sha256 -days 3650 \
+    -subj "/CN=AgentChat-Private-CA/O=AgentChat" \
+    -out "$OUT_DIR/ca.crt"
+fi
 
 # Build Subject Alternative Name list for the Mosquitto broker certificate
 SAN="DNS:localhost,DNS:mosquitto,IP:127.0.0.1"
@@ -69,6 +82,10 @@ extendedKeyUsage=clientAuth
 EOF
 
 for CLIENT in "${CLIENTS[@]}"; do
+  if [[ "$KEEP_CA" == true && -f "$OUT_DIR/${CLIENT}.crt" && -f "$OUT_DIR/${CLIENT}.key" ]]; then
+    echo "==> Keeping existing client cert for CN=${CLIENT}"
+    continue
+  fi
   echo "==> Generating mTLS client cert for CN=${CLIENT}"
   openssl genrsa -out "$OUT_DIR/${CLIENT}.key" 2048 2>/dev/null
   openssl req -new -key "$OUT_DIR/${CLIENT}.key" \
