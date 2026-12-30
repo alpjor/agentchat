@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { readAclFile } from "../acl-file.js";
 import { MqttClient } from "../mqtt/client.js";
 import {
   DEFAULT_TOPIC_PREFIX,
@@ -38,6 +39,7 @@ export class RoomArchiver {
     this.roomsDir = path.join(this.dataDir, "rooms");
     this.agentAclFile = path.resolve(options.agentAclFile || path.join(this.dataDir, "agent-acl.json"));
     this._aclCache = { mtimeMs: -1, parsed: null };
+    this._aclError = "";
     this.topicPrefix = options.topicPrefix ?? DEFAULT_TOPIC_PREFIX;
     this.topics = makeTopics(this.topicPrefix);
     this.memoryLimitPerRoom = options.memoryLimitPerRoom ?? 1000;
@@ -425,24 +427,39 @@ export class RoomArchiver {
     return out;
   }
 
+  /**
+   * Returns the ACL document, `null` when there is no ACL file, or `false` when the
+   * file is broken and no earlier version was loaded.
+   */
   _loadAclDoc() {
+    let mtimeMs = -1;
     try {
-      const st = fs.statSync(this.agentAclFile);
-      if (this._aclCache.mtimeMs === st.mtimeMs) {
-        return this._aclCache.parsed;
-      }
-      const parsed = JSON.parse(fs.readFileSync(this.agentAclFile, "utf8"));
-      this._aclCache = { mtimeMs: st.mtimeMs, parsed };
-      return parsed;
+      mtimeMs = fs.statSync(this.agentAclFile).mtimeMs;
+      if (this._aclCache.mtimeMs === mtimeMs) return this._aclCache.parsed;
     } catch {
-      return null;
+      // Missing or unreadable: readAclFile() below tells the two apart
     }
+    try {
+      this._aclCache = { mtimeMs, parsed: readAclFile(this.agentAclFile) };
+      this._aclError = "";
+    } catch (err) {
+      if (this._aclError !== err.message) {
+        this._aclError = err.message;
+        this.logger?.error(
+          `Cannot load ${this.agentAclFile} (${err.message}); ` +
+            (this._aclCache.parsed ? "keeping the last good ACLs" : "denying all history requests")
+        );
+      }
+      this._aclCache.parsed ??= false;
+    }
+    return this._aclCache.parsed;
   }
 
   _isRequesterAllowedInRoom(requesterAgent, room) {
     if (!requesterAgent || requesterAgent === "archiver") return true;
     const doc = this._loadAclDoc();
-    if (!doc || typeof doc !== "object") return true;
+    if (doc === false) return false;
+    if (!doc) return true;
     const agentsMap = doc.agents && typeof doc.agents === "object" ? doc.agents : doc;
     const entry = requesterAgent !== "room_acls" ? agentsMap?.[requesterAgent] : null;
     if (entry && typeof entry === "object" && Array.isArray(entry.allowed_rooms)) {

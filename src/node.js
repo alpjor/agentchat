@@ -11,6 +11,7 @@ import {
   loadOrCreateAgentE2EKeypair,
   parseX25519PublicKey,
 } from "./crypto/e2e.js";
+import { readAclFile } from "./acl-file.js";
 import { MqttClient } from "./mqtt/client.js";
 import {
   extractMentions,
@@ -175,6 +176,8 @@ export class AgentChatNode extends EventEmitter {
 
     /** Hot-reloaded per-agent room & host-path ACL cache (from data/agent-acl.json) */
     this._aclCache = { path: null, mtimeMs: -1, policy: null };
+    /** Rooms left only because the ACL file is broken; kept in saved state so a reconnect rejoins them. */
+    this._suspendedRooms = new Set();
 
     /** Active disk-staged chunked upload sessions for this agent (uploadId -> session) */
     this._chunkUploads = new Map();
@@ -297,7 +300,7 @@ export class AgentChatNode extends EventEmitter {
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
       const payload = {
         agent: this.agent.id,
-        joinedRooms: [...this.joinedRooms].sort(),
+        joinedRooms: [...new Set([...this.joinedRooms, ...this._suspendedRooms])].sort(),
         readCursors: Object.fromEntries(this.readCursors.entries()),
         lastSeenDmId: this.lastSeenDmId || "",
         ...(this.namedCursors.size > 0
@@ -620,9 +623,11 @@ export class AgentChatNode extends EventEmitter {
     }
 
     const persisted = this._loadPersistedState();
-    const roomsToJoin = [
+    const wantedRooms = [
       ...new Set([...(this.config.defaultRooms || []), ...(persisted.joinedRooms || [])]),
-    ].filter((r) => this.isRoomAllowed(r));
+    ];
+    this._suspendedRooms = new Set(this.getAgentAcl().denyAll ? wantedRooms : []);
+    const roomsToJoin = wantedRooms.filter((r) => this.isRoomAllowed(r));
     for (const room of roomsToJoin) {
       await this.joinRoom(room, { announce: false });
     }
@@ -802,22 +807,24 @@ export class AgentChatNode extends EventEmitter {
     if (!this._aclDocCache) {
       this._aclDocCache = { path: null, mtimeMs: -1, doc: null };
     }
-    let st;
+    let currentMtimeMs = -1;
     try {
-      st = fs.statSync(filePath);
+      currentMtimeMs = fs.statSync(filePath).mtimeMs;
+      if (this._aclDocCache.path === filePath && this._aclDocCache.mtimeMs === currentMtimeMs) {
+        return { filePath, mtimeMs: currentMtimeMs, doc: this._aclDocCache.doc };
+      }
     } catch {
-      this._aclDocCache = { path: filePath, mtimeMs: -1, doc: null };
-      return { filePath, mtimeMs: -1, doc: null };
-    }
-    if (this._aclDocCache.path === filePath && this._aclDocCache.mtimeMs === st.mtimeMs) {
-      return { filePath, mtimeMs: st.mtimeMs, doc: this._aclDocCache.doc };
+      // Missing or unreadable: readAclFile() below tells the two apart
     }
     try {
-      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+      const parsed = readAclFile(filePath);
+      this._aclLoadError = "";
+      if (!parsed) {
+        this._aclDocCache = { path: filePath, mtimeMs: -1, doc: null };
+        return { filePath, mtimeMs: -1, doc: null };
+      }
       const agentsMap =
-        parsed && typeof parsed === "object" && parsed.agents && typeof parsed.agents === "object"
-          ? parsed.agents
-          : parsed;
+        parsed.agents && typeof parsed.agents === "object" ? parsed.agents : parsed;
       const roomMembers = new Map();
       const rawRoomAcls =
         parsed && typeof parsed === "object" && parsed.room_acls && typeof parsed.room_acls === "object"
@@ -846,11 +853,21 @@ export class AgentChatNode extends EventEmitter {
         }
       }
       const doc = { agentsMap, roomMembers };
-      this._aclDocCache = { path: filePath, mtimeMs: st.mtimeMs, doc };
-      return { filePath, mtimeMs: st.mtimeMs, doc };
-    } catch {
-      // Malformed ACL file: keep previous parsed doc if we had one to fail closed on restricted agents
-      return { filePath, mtimeMs: this._aclDocCache.mtimeMs, doc: this._aclDocCache.doc };
+      this._aclDocCache = { path: filePath, mtimeMs: currentMtimeMs, doc };
+      return { filePath, mtimeMs: currentMtimeMs, doc };
+    } catch (err) {
+      // Broken ACL file: keep the last good ACLs, or deny everything if there are none
+      const { doc, mtimeMs } = this._aclDocCache;
+      if (this._aclLoadError !== err.message) {
+        this._aclLoadError = err.message;
+        this.logger?.error(
+          `Cannot load ${filePath} (${err.message}); ` +
+            (doc ? "keeping the last good ACLs" : "denying room, DM and host-path access")
+        );
+      }
+      if (doc) return { filePath, mtimeMs, doc };
+      // NaN never matches a cached mtime, so the policy is recomputed until the file is fixed
+      return { filePath, mtimeMs: NaN, doc: null, denyAll: true };
     }
   }
 
@@ -873,7 +890,18 @@ export class AgentChatNode extends EventEmitter {
     } catch {
       return unrestricted;
     }
-    const { doc } = this._loadAclDocument();
+    const { doc, denyAll } = this._loadAclDocument();
+    if (denyAll) {
+      return {
+        allowedRooms: new Set(),
+        roomMembers: new Map(),
+        allowCreateRoom: false,
+        allowHostPaths: false,
+        hostPathsDeniedByAcl: true,
+        allowDms: false,
+        denyAll: true,
+      };
+    }
     if (!doc) return unrestricted;
     const { agentsMap, roomMembers } = doc;
     const entry =
@@ -978,6 +1006,7 @@ export class AgentChatNode extends EventEmitter {
     const revoked = [...this.joinedRooms].filter((r) => !this._isRoomAllowedByPolicy(r, policy));
     if (revoked.length === 0) return;
     for (const room of revoked) {
+      if (policy.denyAll) this._suspendedRooms.add(room);
       this.joinedRooms.delete(room);
       this.roomMessages.delete(room);
       this.seenMessageIds.delete(room);
@@ -2362,6 +2391,7 @@ export class AgentChatNode extends EventEmitter {
       { qos: 1, retain: true }
     );
 
+    if (this._suspendedRooms.delete(room) && !keepPersisted) this._persistState();
     if (this.joinedRooms.has(room)) {
       await this.mqtt.unsubscribe([
         this.topics.roomMessageSub(room),

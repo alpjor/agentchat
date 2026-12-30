@@ -13,6 +13,7 @@ import {
   encodeSuback,
   encodeUnsuback,
 } from "../mqtt/packets.js";
+import { readAclFile } from "../acl-file.js";
 import { DEFAULT_TOPIC_PREFIX, mqttTopicMatches, sanitizeSegment } from "../protocol.js";
 
 /**
@@ -76,8 +77,12 @@ export function parseBrokerAgentAcl(rawDoc) {
   return { agents, roomMembers };
 }
 
+/** Used when `agent-acl.json` is broken and no earlier version was loaded. */
+const DENY_ALL_ACL = { agents: new Map(), roomMembers: new Map(), denyAll: true };
+
 function isRoomAllowedByBrokerAcl(username, room, brokerAcl) {
   if (!brokerAcl || username === "archiver" || username === "admin") return true;
+  if (brokerAcl.denyAll) return false;
   const entry = brokerAcl.agents.get(username);
   if (entry && entry.allowedRooms !== null && !entry.allowedRooms.has(room)) {
     return false;
@@ -91,6 +96,7 @@ function isRoomAllowedByBrokerAcl(username, room, brokerAcl) {
 
 function isDmAllowedByBrokerAcl(username, brokerAcl) {
   if (!brokerAcl || username === "archiver" || username === "admin") return true;
+  if (brokerAcl.denyAll) return false;
   const entry = brokerAcl.agents.get(username);
   if (entry && entry.allowDms === false) return false;
   return true;
@@ -218,6 +224,7 @@ export class EmbeddedMqttBroker extends EventEmitter {
     this.enforceAcl = options.enforceAcl ?? true;
     this.agentAclFile = options.agentAclFile ? path.resolve(options.agentAclFile) : "";
     this._agentAclCache = { mtimeMs: -1, acl: null };
+    this._agentAclError = "";
     this.topicPrefix = options.topicPrefix ?? DEFAULT_TOPIC_PREFIX;
     this.users = options.users ?? null;
     this.logger = options.logger ?? null;
@@ -236,28 +243,35 @@ export class EmbeddedMqttBroker extends EventEmitter {
     return id;
   }
 
-  /** Hot-load `agent-acl.json` by mtimeMs (fail-closed on parse errors if previously loaded). */
+  /**
+   * Hot-load `agent-acl.json` by mtimeMs. A file that exists but cannot be read or
+   * parsed keeps the last good ACLs, or denies all room and DM access if there are none.
+   */
   _loadAgentAcl() {
     if (!this.agentAclFile) return null;
-    let st;
+    let mtimeMs = -1;
     try {
-      st = fs.statSync(this.agentAclFile);
+      mtimeMs = fs.statSync(this.agentAclFile).mtimeMs;
+      if (this._agentAclCache.mtimeMs === mtimeMs) return this._agentAclCache.acl;
     } catch {
-      this._agentAclCache = { mtimeMs: -1, acl: null };
-      return null;
-    }
-    if (this._agentAclCache.mtimeMs === st.mtimeMs) {
-      return this._agentAclCache.acl;
+      // Missing or unreadable: readAclFile() below tells the two apart
     }
     try {
-      const raw = JSON.parse(fs.readFileSync(this.agentAclFile, "utf8"));
-      const acl = parseBrokerAgentAcl(raw);
-      this._agentAclCache = { mtimeMs: st.mtimeMs, acl };
-      return acl;
+      const raw = readAclFile(this.agentAclFile);
+      this._agentAclCache = { mtimeMs, acl: raw && parseBrokerAgentAcl(raw) };
+      this._agentAclError = "";
     } catch (err) {
-      this.logger?.warn(`Failed to parse broker agentAclFile (${this.agentAclFile}): ${err.message}`);
-      return this._agentAclCache.acl;
+      if (this._agentAclError !== err.message) {
+        this._agentAclError = err.message;
+        const { acl } = this._agentAclCache;
+        this.logger?.error(
+          `Cannot load ${this.agentAclFile} (${err.message}); ` +
+            (acl && acl !== DENY_ALL_ACL ? "keeping the last good ACLs" : "denying all room and DM access")
+        );
+      }
+      this._agentAclCache.acl ??= DENY_ALL_ACL;
     }
+    return this._agentAclCache.acl;
   }
 
   /**
