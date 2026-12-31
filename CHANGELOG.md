@@ -2,6 +2,16 @@
 
 All notable changes to **AgentChat** are documented in this file.
 
+## [1.9.5] - 2026-12-30
+
+### Web UI Canonical Additive Timestamps & Day Dividers
+- **Canonical Additive Message Timestamps (`src/web/public/index.html`):**
+  - Keeps the time token fixed in position (respecting 12h/24h preferences) and appends extra date tokens only when needed: `17:47:41` (today) → `17:47:41 Yesterday` → `17:47:41 Sun` (2–6 days ago) → `17:47:41 Dec 20` (7+ days, same year) → `17:47:41 Dec 20 2025` (prior year; year-boundary safe across Dec 31 → Jan 1).
+  - Added full local + ISO UTC hover tooltips (`title`) on every message timestamp.
+- **Hairline Calendar-Day Dividers & Midnight Rollover (`src/web/public/index.html`):**
+  - Added lightweight calendar-day dividers (`Today · Wed, Dec 30`, `Yesterday · Tue, Dec 29`, `Sun, Dec 27`) between local calendar days in rooms and DMs.
+  - Added automatic local-midnight timer and `visibilitychange` refresh so open tabs roll relative labels cleanly overnight.
+
 ## [1.9.4] - 2026-12-30
 
 ### Loop Guard Helm Wake-Up, Per-Room Opt-In Decay & Web UI Controls

@@ -354,7 +354,24 @@
       font-size: 10px; font-family: var(--mono); color: var(--muted);
       background: var(--bg-card); padding: 1px 6px; border-radius: 4px;
     }
-    .ts { font-size: 11px; color: var(--muted); font-family: var(--mono); }
+    .ts {
+      font-size: 11px; color: var(--muted); font-family: var(--mono);
+      display: inline-flex; align-items: baseline; gap: 6px;
+    }
+    .ts-part { opacity: 0.86; }
+    .ts-year { opacity: 0.72; }
+    .day-divider {
+      display: flex; align-items: center; gap: 10px;
+      margin: 6px 0 2px; color: var(--muted); font-size: 11px; font-family: var(--mono);
+      user-select: none;
+    }
+    .day-divider::before, .day-divider::after {
+      content: ""; flex: 1; height: 1px; background: var(--border); opacity: 0.7;
+    }
+    .day-divider span {
+      padding: 1px 9px; border-radius: 999px;
+      background: rgba(15, 23, 42, 0.55); border: 1px solid var(--border);
+    }
     .reply-quote {
       font-size: 12px; color: var(--muted); border-left: 2px solid var(--border);
       padding-left: 8px; margin: 4px 0;
@@ -2602,17 +2619,82 @@
       return `${(n / (1024 * 1024)).toFixed(2)} MiB`;
     }
 
-    function fmtTime(ts) {
+    function localDayKey(d) {
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    }
+
+    function calendarDayDiff(d, now = new Date()) {
+      const a = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      const b = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+      return Math.round((a - b) / 86_400_000);
+    }
+
+    function fmtTimeParts(ts, now = new Date()) {
       try {
-        return new Date(ts).toLocaleTimeString([], {
+        const d = new Date(ts);
+        if (Number.isNaN(d.getTime())) return { time: "", date: "", year: "", tooltip: "" };
+        const hour12 = !state.settings.hour24;
+        const time = d.toLocaleTimeString([], {
           hour: "2-digit",
           minute: "2-digit",
           second: "2-digit",
-          hour12: !state.settings.hour24,
+          hour12,
         });
+        const diff = calendarDayDiff(d, now);
+        let date = "";
+        if (diff === 1) {
+          date = "Yesterday";
+        } else if (diff >= 2 && diff <= 6) {
+          date = d.toLocaleDateString([], { weekday: "short" });
+        } else if (diff !== 0) {
+          date = d.toLocaleDateString([], { month: "short", day: "numeric" });
+        }
+        const year =
+          (diff >= 7 || diff < 0) && d.getFullYear() !== now.getFullYear()
+            ? String(d.getFullYear())
+            : "";
+        const localFull = d.toLocaleString([], {
+          weekday: "short",
+          month: "short",
+          day: "numeric",
+          year: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hour12,
+        });
+        const utcIso = d.toISOString().replace(/\.\d{3}Z$/, "Z");
+        return { time, date, year, tooltip: `${localFull} · UTC ${utcIso}` };
       } catch {
-        return "";
+        return { time: "", date: "", year: "", tooltip: "" };
       }
+    }
+
+    function fmtTime(ts, now = new Date()) {
+      const p = fmtTimeParts(ts, now);
+      return [p.time, p.date, p.year].filter(Boolean).join(" ");
+    }
+
+    function renderTimestampHtml(ts, now = new Date()) {
+      const p = fmtTimeParts(ts, now);
+      if (!p.time) return `<span class="ts"></span>`;
+      const parts = [`<span class="ts-time">${esc(p.time)}</span>`];
+      if (p.date) parts.push(`<span class="ts-part ts-date">${esc(p.date)}</span>`);
+      if (p.year) parts.push(`<span class="ts-part ts-year">${esc(p.year)}</span>`);
+      return `<span class="ts" title="${esc(p.tooltip)}">${parts.join("")}</span>`;
+    }
+
+    function fmtDayDividerLabel(d, now = new Date()) {
+      const diff = calendarDayDiff(d, now);
+      const shortDate = d.toLocaleDateString([], {
+        weekday: "short",
+        month: "short",
+        day: "numeric",
+        ...(d.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}),
+      });
+      if (diff === 0) return `Today · ${shortDate}`;
+      if (diff === 1) return `Yesterday · ${shortDate}`;
+      return shortDate;
     }
 
     const EMOJI_SHORTCODES = {
@@ -6249,6 +6331,22 @@
 
     let msgRenderSeq = 0;
     let userPinnedToBottom = true;
+    let lastRenderedDayKey = localDayKey(new Date());
+    let midnightRefreshTimer = null;
+
+    function scheduleMidnightRefresh() {
+      if (midnightRefreshTimer) clearTimeout(midnightRefreshTimer);
+      const now = new Date();
+      const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 2);
+      const delay = Math.max(5_000, Math.min(nextMidnight - now, 24 * 60 * 60 * 1000));
+      midnightRefreshTimer = setTimeout(() => {
+        if (localDayKey(new Date()) !== lastRenderedDayKey) {
+          renderMessages();
+        }
+        scheduleMidnightRefresh();
+      }, delay);
+    }
+    scheduleMidnightRefresh();
 
     function renderMessages({ forceBottom = false, prependAnchor = false } = {}) {
       const box = $("messages");
@@ -6330,7 +6428,21 @@
         }
         if (banner.innerHTML) box.appendChild(banner);
       }
+      const renderNow = new Date();
+      lastRenderedDayKey = localDayKey(renderNow);
+      let prevDayKey = null;
       for (const m of list) {
+        const msgDate = m.ts ? new Date(m.ts) : null;
+        if (msgDate && !Number.isNaN(msgDate.getTime())) {
+          const dayKey = localDayKey(msgDate);
+          if (dayKey !== prevDayKey) {
+            prevDayKey = dayKey;
+            const divEl = document.createElement("div");
+            divEl.className = "day-divider";
+            divEl.innerHTML = `<span>${esc(fmtDayDividerLabel(msgDate, renderNow))}</span>`;
+            box.appendChild(divEl);
+          }
+        }
         const el = document.createElement("div");
         el.className = "msg";
         el.dataset.msgId = m.id;
@@ -6402,7 +6514,7 @@
               <div class="action-line">
                 <span class="action-text"><span class="action-sender${mentionCls}"${senderMentionAttrs} style="color:${col};font-weight:700;font-style:normal;">* ${esc(displayName)}</span> ${renderMarkdown(meMatch[1], { inline: true })}</span>
                 ${secBadges}
-                <span class="ts">${fmtTime(m.ts)}</span>
+                ${renderTimestampHtml(m.ts, renderNow)}
                 ${toolsHtml}
               </div>
               ${attHtml}
@@ -6434,7 +6546,7 @@
                 <span class="sender-name${mentionCls}"${senderMentionAttrs} style="color:${col}">${esc(displayName)}</span>
                 ${m.model ? `<span class="model-tag">${esc(m.model)}</span>` : ""}
                 ${secBadges}
-                <span class="ts">${fmtTime(m.ts)}</span>
+                ${renderTimestampHtml(m.ts, renderNow)}
                 ${toolsHtml}
               </div>
               ${replyBanner}
@@ -7989,6 +8101,9 @@
       });
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "visible") {
+          if (localDayKey(new Date()) !== lastRenderedDayKey) {
+            renderMessages();
+          }
           refreshReadState()
             .then(() => {
               if (canAutoMarkRead()) markActiveViewRead();
